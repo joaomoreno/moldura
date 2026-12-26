@@ -1,1 +1,101 @@
-# moldura
+# Moldura
+
+**Moldura** is a fast-booting, power-loss-safe, Rust-powered digital photo frame for the Raspberry Pi 4 (`aarch64`) with a connected touch display.
+
+- **Fast boot & read-only OS:** Custom Buildroot Linux image with a SquashFS rootfs, `tmpfs` runtime state, and a separate writable `/data` ext4 partition.
+- **Power-loss safe:** Filesystem-only photo storage (no database), atomic writes (`tmp` → `fsync` → `rename` → `fsync` parent), and two-phase thumbnail-then-photo commits.
+- **Touch display (`moldura-display`):** Hardware-accelerated DRM/KMS + GLES + `evdev` slideshow with crossfade, swipe gestures, tap-to-open thumbnail gallery, and night dimming, plus a desktop `winit`/`glutin` dev mode.
+- **Web companion (`moldura-web`):** Mobile-first upload and configuration UI served over LAN (`http://moldura.local` via mDNS), with optional PIN protection, Wi-Fi setup hotspot, and signed A/B OTA updates.
+
+---
+
+## Hardware
+
+- **Raspberry Pi 4 Model B** (`aarch64`)
+- **Touch display** (HDMI or DSI touch panel supported by Linux DRM/KMS and `evdev`)
+- **microSD card** (≥ 8 GB recommended; `/data` expands to fill remaining space on first boot)
+- **Power supply** (5V / 3A USB-C)
+- **Network:** Ethernet or onboard Wi-Fi
+
+---
+
+## Quick Start (Desktop Development)
+
+Run the web server and desktop display window together against a temporary data directory:
+
+```bash
+./scripts/dev.sh
+```
+
+`scripts/dev.sh` creates temporary `MOLDURA_DATA_DIR` and `MOLDURA_RUN_DIR` directories, writes a synthetic `network.json`, starts `moldura-web` on port `8080` (`MOLDURA_DISABLE_MDNS=1`), and launches `moldura-display --desktop --size 800x480`. Press `Ctrl-C` to stop both processes and clean up.
+
+### System Packages
+
+Default workspace builds use the `desktop-backend` feature of `moldura-display`. To build or clippy-check the production `drm-backend` on Debian/Ubuntu:
+
+```bash
+sudo apt-get install -y libgbm-dev libdrm-dev libegl-dev
+```
+
+To cross-compile for `aarch64-unknown-linux-gnu`:
+
+```bash
+rustup target add aarch64-unknown-linux-gnu
+sudo apt-get install -y gcc-aarch64-linux-gnu
+```
+
+---
+
+## Building OS Images & Flashing
+
+Fetch the pinned Buildroot LTS release (`scripts/buildroot.version`, currently `2026.02.3`) and build an image in one command:
+
+```bash
+./scripts/build-image.sh rpi4   # or: ./scripts/build-image.sh qemu
+```
+
+- **Disk & runtime:** A clean Buildroot build requires roughly **25–30 GB** of free disk space and **30–60 minutes** on a modern multi-core machine (faster with `BR2_DL_DIR` and `BR2_CCACHE_DIR` populated).
+- **Outputs:** Written under `output/<board>/images/` (e.g. `output/rpi4/images/sdcard.img`).
+- **Flashing & setup:** See [`docs/flashing-and-setup.md`](docs/flashing-and-setup.md) once available for SD card flashing, `wifi.conf`, and `moldura.conf` configuration.
+
+---
+
+## Quality Gates
+
+```bash
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p moldura-display --no-default-features --all-targets -- -D warnings
+cargo clippy -p moldura-display --no-default-features --features drm-backend -- -D warnings
+cargo test --workspace
+./scripts/lint-shell.sh
+```
+
+---
+
+## Repository Layout
+
+```text
+crates/
+  moldura-core/       Shared config, atomic storage, photo index, watcher, status types
+  moldura-display/    Slideshow & gallery binary (DRM/KMS + GLES + evdev, desktop backend)
+  moldura-web/        Axum HTTP server, image processor, mDNS, auth, OTA client
+  moldura-e2e/        Cross-crate E2E and power-loss recovery tests
+web/                  Embedded mobile-first web frontend
+buildroot/            BR2_EXTERNAL tree (defconfigs, board overlays, init scripts, packages)
+scripts/              Buildroot fetch, image build, local dev, and shell lint scripts
+issues/               Architecture contracts and implementation issues
+```
+
+---
+
+## Documentation
+
+- [Architecture & Issue Index](issues/README.md) — shared on-disk, boot config, and REST API contracts
+- [Agent & Contributor Guidelines](AGENTS.md) — git workflow, testing pyramid, and CI quality gates
+
+---
+
+## License
+
+TODO: Choose and add a project license (e.g. MIT / Apache-2.0 dual license) before the first release.
