@@ -33,7 +33,7 @@ Create a `BR2_EXTERNAL` Buildroot configuration for Raspberry Pi 4 (`aarch64`) t
 ### Partition Layout (GPT; the RPi4 EEPROM bootloader supports GPT and `tryboot` A/B)
 | # | Label | FS | Size | Contents |
 | --- | --- | --- | --- | --- |
-| 1 | `MOLDURA_CFG` | FAT32 | 16 MB | `autoboot.txt` (`[all] tryboot_a_b=1`, `boot_partition=2`), **user-editable** `wifi.conf`, `moldura.conf`, `README.txt`. Mounted read-only at `/boot`. |
+| 1 | `MOLDURA_CFG` | FAT16 | 16 MB | `autoboot.txt` (`[all] tryboot_a_b=1`, `boot_partition=2`), **user-editable** `wifi.conf`, `moldura.conf`, `README.txt`. Mounted read-only at `/boot`. |
 | 2 | `BOOT_A` | FAT32 | 64 MB | Firmware, `kernel8.img`, DTBs, `config.txt`, `cmdline.txt` (`root=PARTUUID=<rootfs_a>`) |
 | 3 | `BOOT_B` | FAT32 | 64 MB | Same, pointing at `rootfs_b` (empty until the first update) |
 | 4 | `ROOTFS_A` | SquashFS | 256 MB | Immutable OS + `moldura-display` + `moldura-web` |
