@@ -1,0 +1,218 @@
+#!/bin/sh
+set -u
+
+DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
+RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
+BOOT_DIR="${MOLDURA_BOOT_DIR:-/boot}"
+
+log_msg() {
+	printf 'S10data-mount: %s\n' "$1" >&2
+	if command -v logger >/dev/null 2>&1; then
+		logger -t S10data-mount "$1" 2>/dev/null || true
+	fi
+}
+
+write_data_status() {
+	_status="$1"
+	mkdir -p "$RUN_DIR"
+	printf '%s\n' "$_status" > "${RUN_DIR}/data-status.tmp"
+	mv -f "${RUN_DIR}/data-status.tmp" "${RUN_DIR}/data-status"
+}
+
+resolve_data_dev() {
+	if [ -n "${MOLDURA_DATA_DEV:-}" ] && [ -b "${MOLDURA_DATA_DEV}" ]; then
+		printf '%s' "${MOLDURA_DATA_DEV}"
+		return 0
+	fi
+	if command -v blkid >/dev/null 2>&1; then
+		_by_blkid=$(blkid -L MOLDURA_DATA 2>/dev/null || true)
+		if [ -n "$_by_blkid" ] && [ -b "$_by_blkid" ]; then
+			printf '%s' "$_by_blkid"
+			return 0
+		fi
+	fi
+	if [ -b /dev/disk/by-label/MOLDURA_DATA ]; then
+		readlink -f /dev/disk/by-label/MOLDURA_DATA
+		return 0
+	fi
+	for _cand in /dev/mmcblk0p6 /dev/vda6; do
+		if [ -b "$_cand" ]; then
+			printf '%s' "$_cand"
+			return 0
+		fi
+	done
+	return 1
+}
+
+split_disk_and_part() {
+	_dev="$1"
+	case "$_dev" in
+		/dev/mmcblk*p[0-9]*|/dev/nvme*p[0-9]*|/dev/loop*p[0-9]*)
+			DISK_DEV="${_dev%p*}"
+			PART_NUM="${_dev##*p}"
+			return 0
+			;;
+		/dev/vd[a-z][0-9]*|/dev/sd[a-z][0-9]*|/dev/hd[a-z][0-9]*)
+			PART_NUM="${_dev##*[a-z]}"
+			DISK_DEV="${_dev%"$PART_NUM"}"
+			return 0
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+grow_data_partition() {
+	_dev="$1"
+	_data_dir="$2"
+
+	[ ! -f "${_data_dir}/.grown" ] || return 0
+
+	if ! split_disk_and_part "$_dev"; then
+		log_msg "cannot determine parent disk for $_dev; skipping grow"
+		return 1
+	fi
+
+	# 1. Relocate backup GPT header to end of disk (idempotent)
+	sfdisk --relocate gpt-bak-std "$DISK_DEV" >/dev/null 2>&1 || true
+
+	# 2. Grow partition to fill remaining space (idempotent)
+	printf ', +\n' | sfdisk --no-reread --force -N "$PART_NUM" "$DISK_DEV" >/dev/null 2>&1 || true
+
+	# 3. Inform kernel of new partition size while mounted
+	if command -v partx >/dev/null 2>&1; then
+		partx -u -n "$PART_NUM" "$DISK_DEV" >/dev/null 2>&1 || true
+	fi
+	if command -v resizepart >/dev/null 2>&1; then
+		_new_sectors=$(sfdisk -F "$DISK_DEV" 2>/dev/null >/dev/null; \
+			cat "/sys/class/block/$(basename "$_dev")/size" 2>/dev/null || true)
+		_part_size=$(sfdisk -l -o Device,Sectors "$DISK_DEV" 2>/dev/null | \
+			awk -v d="$_dev" '$1 == d { print $2; exit }')
+		if [ -n "$_part_size" ] && [ -n "$_new_sectors" ] && [ "$_part_size" -gt "$_new_sectors" ]; then
+			resizepart "$DISK_DEV" "$PART_NUM" "$_part_size" >/dev/null 2>&1 || true
+		fi
+	fi
+
+	# 4. Online journaled ext4 resize
+	if resize2fs "$_dev"; then
+		: > "${_data_dir}/.grown.tmp"
+		sync
+		mv -f "${_data_dir}/.grown.tmp" "${_data_dir}/.grown"
+		log_msg "first-boot grow complete on $_dev"
+	else
+		log_msg "resize2fs failed on $_dev; will retry on next boot"
+		return 1
+	fi
+}
+
+setup_data_dirs() {
+	mkdir -p "${DATA_DIR}/photos" "${DATA_DIR}/thumbs" "${DATA_DIR}/.tmp"
+	if id moldura-web >/dev/null 2>&1; then
+		chown moldura-web:moldura \
+			"$DATA_DIR" \
+			"${DATA_DIR}/photos" \
+			"${DATA_DIR}/thumbs" \
+			"${DATA_DIR}/.tmp"
+	fi
+	chmod 2775 "$DATA_DIR"
+	chmod 2750 "${DATA_DIR}/photos" "${DATA_DIR}/thumbs" "${DATA_DIR}/.tmp"
+}
+
+start() {
+	mkdir -p "$DATA_DIR" "$RUN_DIR"
+
+	if ! DEV=$(resolve_data_dev); then
+		log_msg "no MOLDURA_DATA device found"
+		write_data_status "failed"
+		return 0
+	fi
+
+	status="failed"
+
+	# Step 1: e2fsck -p (exit codes 0-2 are safe to mount rw)
+	e2fsck -p "$DEV" >/dev/null 2>&1
+	rc=$?
+	if [ "$rc" -le 2 ]; then
+		if mount -t ext4 -o noatime,errors=remount-ro "$DEV" "$DATA_DIR"; then
+			status="ok"
+		else
+			log_msg "rw mount failed after e2fsck -p (rc=$rc)"
+		fi
+	else
+		# Step 2: exit code >= 4 -> aggressive repair with e2fsck -y
+		log_msg "WARNING: e2fsck -p returned $rc on $DEV; running e2fsck -y"
+		e2fsck -y "$DEV" >/dev/null 2>&1
+		rc2=$?
+		if [ "$rc2" -le 2 ]; then
+			if mount -t ext4 -o noatime,errors=remount-ro "$DEV" "$DATA_DIR"; then
+				log_msg "WARNING: $DEV repaired by e2fsck -y and mounted rw"
+				status="ok"
+			fi
+		fi
+	fi
+
+	# Step 3: fallback to read-only if not ok
+	if [ "$status" != "ok" ]; then
+		if mount -t ext4 -o ro "$DEV" "$DATA_DIR" 2>/dev/null; then
+			log_msg "WARNING: $DEV mounted read-only"
+			status="readonly"
+		else
+			log_msg "ERROR: $DEV could not be mounted; leaving unmounted"
+			status="failed"
+		fi
+	fi
+
+	# Step 4: opt-in recovery format ONLY if failed AND /boot/FORMAT_DATA exists
+	if [ "$status" = "failed" ] && [ -e "${BOOT_DIR}/FORMAT_DATA" ]; then
+		log_msg "FORMAT_DATA marker found and status=failed; formatting $DEV"
+		if mkfs.ext4 -F -L MOLDURA_DATA "$DEV" >/dev/null 2>&1 && \
+			mount -t ext4 -o noatime,errors=remount-ro "$DEV" "$DATA_DIR"; then
+			status="ok"
+			if mountpoint -q "$BOOT_DIR" 2>/dev/null; then
+				if mount -o remount,rw "$BOOT_DIR"; then
+					rm -f "${BOOT_DIR}/FORMAT_DATA"
+					sync
+					mount -o remount,ro "$BOOT_DIR" || true
+				fi
+			else
+				rm -f "${BOOT_DIR}/FORMAT_DATA"
+			fi
+		else
+			log_msg "ERROR: opt-in mkfs.ext4 failed on $DEV"
+		fi
+	fi
+
+	write_data_status "$status"
+
+	if [ "$status" = "ok" ]; then
+		setup_data_dirs
+		if [ ! -f "${DATA_DIR}/.grown" ]; then
+			grow_data_partition "$DEV" "$DATA_DIR" >/tmp/data-grow.log 2>&1 &
+		fi
+	fi
+}
+
+stop() {
+	if mountpoint -q "$DATA_DIR" 2>/dev/null; then
+		sync
+		umount "$DATA_DIR" || true
+	fi
+}
+
+case "${1:-start}" in
+	start)
+		start
+		;;
+	stop)
+		stop
+		;;
+	restart|reload)
+		stop
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}" >&2
+		exit 1
+		;;
+esac

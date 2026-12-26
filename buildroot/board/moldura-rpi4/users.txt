@@ -1,0 +1,2 @@
+moldura-web -1 moldura -1 * - /bin/false - Moldura web server
+moldura-display -1 moldura -1 * - /bin/false video,input Moldura display

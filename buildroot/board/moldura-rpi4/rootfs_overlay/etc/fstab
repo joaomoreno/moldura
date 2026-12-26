@@ -1,0 +1,5 @@
+# Moldura RPi4 fstab (/data is mounted by /etc/init.d/S10data-mount)
+LABEL=MOLDURA_CFG	/boot	vfat	ro,utf8,shortname=mixed	0	0
+tmpfs			/tmp	tmpfs	defaults,nosuid,nodev,mode=1777	0	0
+tmpfs			/run	tmpfs	defaults,nosuid,nodev,mode=0755	0	0
+tmpfs			/var	tmpfs	defaults,nosuid,nodev,mode=0755	0	0

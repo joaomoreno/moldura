@@ -1,0 +1,202 @@
+#!/bin/sh
+set -u
+
+CONF_LIB="/usr/lib/moldura/conf.sh"
+RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
+BOOT_DIR="${MOLDURA_BOOT_DIR:-/boot}"
+DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
+AP_FALLBACK="/usr/libexec/moldura/ap-fallback"
+AP_TIMEOUT_SECS="${MOLDURA_AP_TIMEOUT_SECS:-120}"
+
+if [ -r "$CONF_LIB" ]; then
+	# shellcheck disable=SC1090
+	. "$CONF_LIB"
+fi
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+json_str_or_null() {
+	if [ -n "$1" ]; then
+		printf '"%s"' "$(json_escape "$1")"
+	else
+		printf 'null'
+	fi
+}
+
+write_network_json() {
+	_state="$1"
+	_iface="$2"
+	_ssid="$3"
+	_ip="$4"
+	_host=$(hostname 2>/dev/null || printf 'moldura')
+
+	mkdir -p "$RUN_DIR"
+	cat > "${RUN_DIR}/network.json.tmp" <<EOF
+{"state":"$(json_escape "$_state")","interface":$(json_str_or_null "$_iface"),"ssid":$(json_str_or_null "$_ssid"),"ip":$(json_str_or_null "$_ip"),"hostname":"$(json_escape "$_host")","ap":null}
+EOF
+	mv -f "${RUN_DIR}/network.json.tmp" "${RUN_DIR}/network.json"
+}
+
+get_iface_ip() {
+	_if="$1"
+	ip -4 -o addr show dev "$_if" 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }'
+}
+
+start_ntp_sync() {
+	(
+		if command -v chronyc >/dev/null 2>&1; then
+			chronyc waitsync 30 >/dev/null 2>&1 && : > "${RUN_DIR}/time-synced"
+		elif command -v ntpd >/dev/null 2>&1; then
+			if ntpd -n -q -p pool.ntp.org >/dev/null 2>&1; then
+				: > "${RUN_DIR}/time-synced"
+			fi
+			ntpd -p pool.ntp.org >/dev/null 2>&1 || true
+		fi
+	) &
+}
+
+try_ethernet() {
+	[ -d /sys/class/net/eth0 ] || return 1
+	ip link set eth0 up >/dev/null 2>&1 || true
+	# Brief settle for PHY carrier detection (non-blocking feel, max ~1s)
+	_tries=0
+	while [ "$_tries" -lt 5 ]; do
+		_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || printf '0')
+		[ "$_carrier" = "1" ] && break
+		sleep 0.2 2>/dev/null || sleep 1
+		_tries=$((_tries + 1))
+	done
+	_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || printf '0')
+	[ "$_carrier" = "1" ] || return 1
+
+	write_network_json "connecting" "eth0" "" ""
+	if udhcpc -i eth0 -n -q -t 5 -T 2 >/dev/null 2>&1; then
+		_ip=$(get_iface_ip eth0)
+		if [ -n "$_ip" ]; then
+			udhcpc -i eth0 -b -p /run/udhcpc.eth0.pid >/dev/null 2>&1 || true
+			write_network_json "connected" "eth0" "" "$_ip"
+			start_ntp_sync
+			return 0
+		fi
+	fi
+	return 1
+}
+
+write_wpa_conf() {
+	_conf_out="$1"
+	_ssid="$2"
+	_psk="$3"
+	_country="$4"
+
+	umask 077
+	{
+		printf 'ctrl_interface=/run/wpa_supplicant\n'
+		printf 'update_config=0\n'
+		if [ -n "$_country" ]; then
+			printf 'country=%s\n' "$_country"
+		fi
+		if [ -n "$_psk" ] && command -v wpa_passphrase >/dev/null 2>&1; then
+			wpa_passphrase "$_ssid" "$_psk"
+		elif [ -n "$_psk" ]; then
+			printf 'network={\n\tssid="%s"\n\tpsk="%s"\n}\n' "$_ssid" "$_psk"
+		else
+			printf 'network={\n\tssid="%s"\n\tkey_mgmt=NONE\n}\n' "$_ssid"
+		fi
+	} > "$_conf_out"
+}
+
+try_wifi() {
+	[ -d /sys/class/net/wlan0 ] || return 2
+
+	_wifi_cfg=""
+	if [ -r "${BOOT_DIR}/wifi.conf" ] && load_wifi_conf "${BOOT_DIR}/wifi.conf"; then
+		_wifi_cfg="${BOOT_DIR}/wifi.conf"
+	elif [ -r "${DATA_DIR}/wifi.conf" ] && load_wifi_conf "${DATA_DIR}/wifi.conf"; then
+		_wifi_cfg="${DATA_DIR}/wifi.conf"
+	fi
+
+	[ -n "$_wifi_cfg" ] || return 2
+
+	if [ -n "${WIFI_COUNTRY:-}" ] && command -v iw >/dev/null 2>&1; then
+		iw reg set "$WIFI_COUNTRY" >/dev/null 2>&1 || true
+	fi
+
+	write_network_json "connecting" "wlan0" "$WIFI_SSID" ""
+	ip link set wlan0 up >/dev/null 2>&1 || true
+
+	if [ -f /run/wpa_supplicant.pid ]; then
+		kill "$(cat /run/wpa_supplicant.pid 2>/dev/null || true)" >/dev/null 2>&1 || true
+		rm -f /run/wpa_supplicant.pid
+	fi
+
+	write_wpa_conf /tmp/wpa_supplicant.conf "$WIFI_SSID" "${WIFI_PSK:-}" "${WIFI_COUNTRY:-}"
+	if ! wpa_supplicant -B -i wlan0 -c /tmp/wpa_supplicant.conf -P /run/wpa_supplicant.pid >/dev/null 2>&1; then
+		return 1
+	fi
+
+	_wait=0
+	_assoc=0
+	while [ "$_wait" -lt 20 ]; do
+		if wpa_cli -i wlan0 status 2>/dev/null | grep -q '^wpa_state=COMPLETED$'; then
+			_assoc=1
+			break
+		fi
+		sleep 1
+		_wait=$((_wait + 1))
+	done
+	[ "$_assoc" -eq 1 ] || return 1
+
+	if udhcpc -i wlan0 -n -q -t 5 -T 2 >/dev/null 2>&1; then
+		_ip=$(get_iface_ip wlan0)
+		if [ -n "$_ip" ]; then
+			udhcpc -i wlan0 -b -p /run/udhcpc.wlan0.pid >/dev/null 2>&1 || true
+			write_network_json "connected" "wlan0" "$WIFI_SSID" "$_ip"
+			start_ntp_sync
+			return 0
+		fi
+	fi
+	return 1
+}
+
+main() {
+	mkdir -p "$RUN_DIR"
+	ip link set lo up >/dev/null 2>&1 || true
+
+	_eth_ok=0
+	if try_ethernet; then
+		_eth_ok=1
+	fi
+
+	# Also bring up Wi-Fi if configured; only overwrite network.json if eth0 isn't connected
+	if [ "$_eth_ok" -eq 1 ]; then
+		return 0
+	fi
+
+	try_wifi
+	_wifi_rc=$?
+	if [ "$_wifi_rc" -eq 0 ]; then
+		return 0
+	elif [ "$_wifi_rc" -eq 1 ]; then
+		write_network_json "failed" "wlan0" "${WIFI_SSID:-}" ""
+	else
+		write_network_json "unconfigured" "" "" ""
+	fi
+
+	# Wait up to AP_TIMEOUT_SECS for Ethernet link or recovery before starting AP fallback
+	_elapsed=0
+	while [ "$_elapsed" -lt "$AP_TIMEOUT_SECS" ]; do
+		if try_ethernet; then
+			return 0
+		fi
+		sleep 5
+		_elapsed=$((_elapsed + 5))
+	done
+
+	if [ -x "$AP_FALLBACK" ]; then
+		exec "$AP_FALLBACK"
+	fi
+}
+
+main "$@"
