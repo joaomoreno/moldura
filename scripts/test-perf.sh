@@ -89,15 +89,19 @@ fetch_stock "https://picsum.photos/id/29/1600/1067.jpg" "$STOCK_DIR/2.jpg" "smpt
 fetch_stock "https://picsum.photos/id/42/1067/1600.jpg" "$STOCK_DIR/3.jpg" "testsrc2=size=800x1200:rate=1"
 fetch_stock "https://picsum.photos/id/28/1600/1067.jpg" "$STOCK_DIR/4.jpg" "rgbtestsrc=size=1200x800:rate=1"
 
-echo "==> Generating 100 unique stock-derived photos..."
+echo "==> Generating 100 numbered (#001..#100) stock-derived photos..."
 export STOCK_DIR PHOTOS_DIR
 # shellcheck disable=SC2016
 seq 0 99 | xargs -P 4 -I {} sh -c '
     idx="{}"
+    num=$((idx + 1))
+    label=$(printf "#%03d" "$num")
     base="$STOCK_DIR/$((idx % 5)).jpg"
-    out=$(printf "%s/photo_%03d.jpg" "$PHOTOS_DIR" "$idx")
+    out=$(printf "%s/photo_%03d.jpg" "$PHOTOS_DIR" "$num")
     hue=$(( (idx * 17) % 360 ))
-    ffmpeg -y -v error -i "$base" -vf "hue=h=${hue}" -q:v 4 "$out"
+    ffmpeg -y -v error -i "$base" \
+        -vf "hue=h=${hue},drawtext=text='\''${label}'\'':fontcolor=white:fontsize=140:box=1:boxcolor=black@0.72:boxborderw=18:x=(w-text_w)/2:y=(h-text_h)/2" \
+        -q:v 4 "$out"
 '
 
 printf 'ok\n' > "$RUN_DIR/data-status"
@@ -115,13 +119,15 @@ MOLDURA_DISABLE_MDNS=1 \
 WEB_PID="$!"
 wait_for_http "$WEB_URL/api/status"
 
-echo "==> Uploading 100 photos via POST /api/photos..."
-for batch_start in 0 10 20 30 40 50 60 70 80 90; do
+echo "==> Uploading 100 photos (#001..#100) with deterministic timestamps..."
+base_ms=1704067200000
+for batch_start in 1 11 21 31 41 51 61 71 81 91; do
     curl_args=(-sf -H "Host: localhost")
     for offset in 0 1 2 3 4 5 6 7 8 9; do
-        idx=$((batch_start + offset))
-        p=$(printf "%s/photo_%03d.jpg" "$PHOTOS_DIR" "$idx")
-        curl_args+=(-F "files[]=@${p}")
+        num=$((batch_start + offset))
+        p=$(printf "%s/photo_%03d.jpg" "$PHOTOS_DIR" "$num")
+        ts_ms=$((base_ms + num * 1000))
+        curl_args+=(-F "files[]=@${p}" -F "last_modified[]=${ts_ms}")
     done
     curl "${curl_args[@]}" "$WEB_URL/api/photos" >/dev/null
 done
@@ -131,7 +137,7 @@ echo "Uploaded photo count: $PHOTO_COUNT"
 [ "$PHOTO_COUNT" -eq 100 ] || { echo "Expected 100 photos, got $PHOTO_COUNT" >&2; exit 1; }
 
 curl -sf -X PUT -H "Host: localhost" -H "Content-Type: application/json" \
-    -d '{"slideshow_interval_secs":3,"sort_order":"desc"}' \
+    -d '{"slideshow_interval_secs":3,"sort_order":"asc"}' \
     "$WEB_URL/api/config" >/dev/null
 
 DISP="$(pick_display)"
@@ -156,27 +162,31 @@ ffmpeg -y -v error -f x11grab -draw_mouse 0 -framerate 30 -video_size 800x480 -i
     -c:v libx264 -pix_fmt yuv420p -preset ultrafast "$OUT_MP4" &
 FFMPEG_PID="$!"
 
-# 1. Slideshow crossfades (2+ full 3s cycles + 0.5s crossfades)
+# 1. Slideshow crossfades: #001 -> #002 -> #003 (2+ full 3s cycles + 0.5s crossfades)
 sleep 7.5
 
-# 2. Open 100-photo gallery via center tap
+# 2. Open 100-photo gallery at #001..#006
 python3 "$REPO_ROOT/tests/visual/x11_helper.py" tap 400 240
 sleep 0.8
 
-# 3. Scroll down through all 100 photos with touch flings
-for _ in 1 2 3 4 5 6 7 8; do
-    python3 "$REPO_ROOT/tests/visual/x11_helper.py" swipe 400 420 400 50 10
-    sleep 0.35
-done
+# 3. Slow 1:1 finger drag to demonstrate direct tracking
+python3 "$REPO_ROOT/tests/visual/x11_helper.py" swipe 400 380 400 120 35
+sleep 0.7
 
-# 4. Scroll back up with touch flings
-for _ in 1 2 3 4; do
-    python3 "$REPO_ROOT/tests/visual/x11_helper.py" swipe 400 60 400 430 10
-    sleep 0.35
+# 4. Smooth inertial flings down to #100 (and bottom rubber-band check)
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+    python3 "$REPO_ROOT/tests/visual/x11_helper.py" swipe 400 420 400 60 12
+    sleep 0.55
 done
+sleep 0.5
 
-# 5. Tap a gallery tile to return to slideshow
-python3 "$REPO_ROOT/tests/visual/x11_helper.py" tap 200 200
+# 5. Smooth inertial flings back up into middle of collection, then tap a tile
+for _ in 1 2 3 4 5 6; do
+    python3 "$REPO_ROOT/tests/visual/x11_helper.py" swipe 400 60 400 420 12
+    sleep 0.55
+done
+sleep 0.4
+python3 "$REPO_ROOT/tests/visual/x11_helper.py" tap 400 240
 sleep 1.5
 
 # Stop recording and flush perf log cleanly via SIGINT
@@ -190,9 +200,10 @@ DISPLAY_PID=""
 
 echo "==> Extracting representative keyframes..."
 ffmpeg -y -v error -ss 3.2 -i "$OUT_MP4" -frames:v 1 "$FRAMES_OUT/01-slideshow-crossfade.png"
-ffmpeg -y -v error -ss 8.2 -i "$OUT_MP4" -frames:v 1 "$FRAMES_OUT/02-gallery-top.png"
-ffmpeg -y -v error -ss 10.5 -i "$OUT_MP4" -frames:v 1 "$FRAMES_OUT/03-gallery-mid-scroll.png"
-ffmpeg -y -v error -ss 15.0 -i "$OUT_MP4" -frames:v 1 "$FRAMES_OUT/04-slideshow-selected.png"
+ffmpeg -y -v error -ss 8.1 -i "$OUT_MP4" -frames:v 1 "$FRAMES_OUT/02-gallery-top.png"
+ffmpeg -y -v error -ss 13.0 -i "$OUT_MP4" -frames:v 1 "$FRAMES_OUT/03-gallery-mid-scroll.png"
+ffmpeg -y -v error -ss 18.8 -i "$OUT_MP4" -frames:v 1 "$FRAMES_OUT/04-gallery-bottom-100.png"
+ffmpeg -y -v error -ss 25.0 -i "$OUT_MP4" -frames:v 1 "$FRAMES_OUT/05-slideshow-selected.png"
 
 echo "==> Analyzing frame-time telemetry ($PERF_LOG)..."
 python3 - "$PERF_LOG" <<'PY'
@@ -211,7 +222,6 @@ def pct(vals, p):
     idx = min(len(s) - 1, max(0, int(round((p / 100.0) * (len(s) - 1)))))
     return s[idx]
 
-# Group contiguous crossfade bursts (0 < crossfade_t < 1 or transition active)
 cf_bursts = []
 cur = []
 for r in rows:
@@ -271,9 +281,14 @@ min_cf_frames = min(len(b) for b in cf_bursts)
 assert min_cf_frames >= 12, f"Sluggish crossfade: only {min_cf_frames} frames in a 0.5s transition"
 
 assert gallery_rows, "No gallery frames recorded"
-scroll_span = max(r["scroll_y"] for r in gallery_rows) - min(r["scroll_y"] for r in gallery_rows)
-assert scroll_span >= 1000.0, f"Expected >= 1000 px gallery scroll, got {scroll_span:.1f}"
+min_y = min(r["scroll_y"] for r in gallery_rows)
+max_y = max(r["scroll_y"] for r in gallery_rows)
+assert min_y >= -140.0, f"Runaway upward overscroll: {min_y:.1f}"
+assert max_y <= 8500.0, f"Runaway downward overscroll: {max_y:.1f}"
+assert max_y - min_y >= 6000.0, f"Expected >= 6000 px gallery scroll, got {max_y - min_y:.1f}"
+min_vis = min(r["visible_tiles"] for r in gallery_rows)
 max_vis = max(r["visible_tiles"] for r in gallery_rows)
+assert min_vis >= 6, f"Blank/empty gallery frame detected (min visible_tiles={min_vis})"
 assert max_vis <= 18, f"Expected O(visible) <= 18 tiles, got {max_vis}"
 gal_p95 = pct([r["render_ms"] for r in gallery_rows], 95)
 assert gal_p95 < 16.0, f"Gallery p95 render_ms too high: {gal_p95:.2f}"

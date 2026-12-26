@@ -20,6 +20,7 @@ const SWIPE_DISTANCE_FRACTION: f32 = 0.25;
 const SWIPE_VELOCITY_THRESHOLD: f32 = 450.0;
 const SCROLL_DECAY_RATE: f32 = 6.0;
 const SCROLL_STOP_VELOCITY: f32 = 10.0;
+const MAX_SCROLL_VELOCITY: f32 = 4500.0;
 const RUBBER_BAND_STIFFNESS: f32 = 18.0;
 const DEFAULT_SHUFFLE_SEED: u64 = 0x4D4F_4C44_5552_4131;
 
@@ -374,10 +375,12 @@ impl AppState {
         self.is_scrolling = true;
         self.scroll_velocity_y = 0.0;
 
+        let max_y = self.gallery_layout.max_scroll_y;
+        let max_over = self.max_overscroll();
         let next_y = self.scroll_y - dy;
-        if next_y < 0.0 || next_y > self.gallery_layout.max_scroll_y {
+        if next_y < 0.0 || next_y > max_y {
             // Rubber-band resistance when dragging past content bounds.
-            self.scroll_y -= dy * 0.35;
+            self.scroll_y = (self.scroll_y - dy * 0.35).clamp(-max_over, max_y + max_over);
         } else {
             self.scroll_y = next_y;
         }
@@ -389,7 +392,7 @@ impl AppState {
             return;
         }
         self.is_scrolling = false;
-        self.scroll_velocity_y = -velocity_y;
+        self.scroll_velocity_y = (-velocity_y).clamp(-MAX_SCROLL_VELOCITY, MAX_SCROLL_VELOCITY);
     }
 
     pub fn render_view(&self) -> RenderView {
@@ -642,20 +645,33 @@ impl AppState {
         }
     }
 
+    fn max_overscroll(&self) -> f32 {
+        (self.screen_h() * 0.22).clamp(48.0, 140.0)
+    }
+
     fn tick_gallery(&mut self, dt: f32) {
         if self.is_scrolling {
             return;
         }
 
         let max_y = self.gallery_layout.max_scroll_y;
+        let max_over = self.max_overscroll();
         if self.scroll_velocity_y != 0.0 {
             self.scroll_y += self.scroll_velocity_y * dt;
-            self.scroll_velocity_y *= (-SCROLL_DECAY_RATE * dt).exp();
-            if self.scroll_y < 0.0 || self.scroll_y > max_y {
-                self.scroll_velocity_y *= (-SCROLL_DECAY_RATE * 2.0 * dt).exp();
-            }
-            if self.scroll_velocity_y.abs() < SCROLL_STOP_VELOCITY {
+            if self.scroll_y <= -max_over && self.scroll_velocity_y < 0.0 {
+                self.scroll_y = -max_over;
                 self.scroll_velocity_y = 0.0;
+            } else if self.scroll_y >= max_y + max_over && self.scroll_velocity_y > 0.0 {
+                self.scroll_y = max_y + max_over;
+                self.scroll_velocity_y = 0.0;
+            } else {
+                self.scroll_velocity_y *= (-SCROLL_DECAY_RATE * dt).exp();
+                if self.scroll_y < 0.0 || self.scroll_y > max_y {
+                    self.scroll_velocity_y *= (-SCROLL_DECAY_RATE * 2.0 * dt).exp();
+                }
+                if self.scroll_velocity_y.abs() < SCROLL_STOP_VELOCITY {
+                    self.scroll_velocity_y = 0.0;
+                }
             }
         }
 
@@ -1000,5 +1016,46 @@ mod tests {
         state.on_tap(100.0, 100.0);
         assert!(state.prefetch_photos().is_empty());
         assert!(state.time_until_next_transition().is_none());
+    }
+
+    #[test]
+    fn gallery_scroll_clamps_extreme_velocity_and_overscroll() {
+        let mut state = AppState::new(test_display(), test_config());
+        state.set_photos(make_photos(100));
+        state.on_tap(100.0, 100.0);
+        assert_eq!(state.mode(), UiMode::Gallery);
+
+        let max_over = state.max_overscroll();
+        let max_y = state.gallery_layout.max_scroll_y;
+
+        // Extreme upward fling (positive velocity_y -> scroll_y goes negative).
+        state.on_scroll_end(1_000_000.0);
+        for _ in 0..30 {
+            state.tick(0.016);
+            let RenderView::Gallery {
+                visible, scroll_y, ..
+            } = state.render_view()
+            else {
+                panic!("expected gallery");
+            };
+            assert!(scroll_y >= -max_over - 0.01);
+            assert!(scroll_y <= max_y + max_over + 0.01);
+            assert!(!visible.is_empty());
+        }
+
+        // Extreme downward fling (negative velocity_y -> scroll_y goes past max_y).
+        state.on_scroll_end(-1_000_000.0);
+        for _ in 0..200 {
+            state.tick(0.016);
+            let RenderView::Gallery {
+                visible, scroll_y, ..
+            } = state.render_view()
+            else {
+                panic!("expected gallery");
+            };
+            assert!(scroll_y >= -max_over - 0.01);
+            assert!(scroll_y <= max_y + max_over + 0.01);
+            assert!(!visible.is_empty());
+        }
     }
 }
