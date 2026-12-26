@@ -39,19 +39,24 @@ All generated media outputs go into `test-artifacts/` (gitignored):
    - Start `moldura-web` pointing at the same temp dirs (`MOLDURA_DISABLE_MDNS=1`).
 2. **Automated Display Screenshots & Pixel Validation:**
    - Capture PNG screenshots (via `import`/`xwd`+`ffmpeg` or `moldura-display --screenshot`) and validate via Python/Rust image assertions (e.g. non-black center pixels, pure-black letterbox bars, expected luminance drop during dimming):
-     - `01-empty-state.png`: 0 photos -> centered `"UPLOAD PHOTOS AT HTTP://MOLDURA.LOCAL"` message visible.
+     - `01-empty-state.png`: 0 photos, with the centered upload message showing **both** `HTTP://<HOSTNAME>.LOCAL` and the IP from a fake `network.json`.
      - `02-letterbox-landscape.png` & `03-letterbox-portrait.png`: photo centered with pure black letterbox/pillarbox bars.
      - `04-crossfade-mid.png` / `05-swipe-mid.png`: capture mid-transition to verify smooth blending/translation.
      - `06-gallery-grid.png`: tap/press `G` to open thumbnail gallery -> verify grid tiles render.
-     - `07-night-dimmed.png`: update `config.json` with low brightness -> verify rendered frame luminance decreases.
+     - `07-night-dimmed.png`: update `config.json` with low brightness and verify the rendered luminance drops.
+     - `08-status-overlay.png`: write `network.json` = `unconfigured` and `data-status` = `readonly`, then verify the error banner region is non-black.
+     - `09-screen-off.png`: night brightness `0%` inside the window gives a fully black frame. A synthetic tap wakes it (non-black again).
+     - `10-shuffle.png` (optional): `sort_order = Shuffle` with 5 photos, then verify uploads mid-cycle don't restart the cycle (via logs or screenshots).
 3. **Automated Screen Recordings (`scripts/record-demo.sh`):**
    - Use `ffmpeg -f x11grab -video_size 800x480 -i :99` to record a full scripted walkthrough: empty state -> web upload -> live reload -> slideshow crossfade -> touch/mouse swipe -> tap into gallery -> scroll -> tap photo back to slideshow.
    - Save recording to `test-artifacts/recordings/moldura-display-walkthrough.mp4`.
 4. **Headless Browser E2E & Visual Tests (`tests/visual/`):**
    - Use Playwright (or Puppeteer/Chromium) against `moldura-web` at **mobile (`375×812`)** and **desktop (`1280×800`)** viewports:
-     - Batch upload valid JPEG/PNG + invalid MP4 -> assert accepted thumbnails appear and MP4 error banner is shown.
-     - Open lightbox preview, delete a photo, verify removal.
-     - Open settings, adjust interval/brightness/night-dim, save, reload page, and assert persistence.
+     - Batch upload valid JPEG/PNG plus an invalid MP4 and a fake HEIC, then assert the thumbnails appear and the per-file errors (including the HEIC hint) are shown. Re-upload one JPEG and assert it is marked duplicate.
+     - Open the lightbox preview, delete a photo, verify it is gone.
+     - Open settings, change interval, brightness, night dimming, and **timezone**, save, reload, and assert the values persisted. Assert that a malformed `HH:MM` shows a field error.
+     - With `MOLDURA_ADMIN_PIN` set: assert the PIN screen blocks the UI, a wrong PIN fails, and the right PIN unlocks it (`021`; skip automatically until `021` lands).
+     - Assert the export link downloads a valid ZIP containing all photos (`021`; skip until it lands).
      - Capture screenshots at each step and record browser test video into `test-artifacts/recordings/`.
 
 ---
