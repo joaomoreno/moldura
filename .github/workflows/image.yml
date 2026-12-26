@@ -1,0 +1,123 @@
+name: Image & Release
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      board:
+        description: "Board to build"
+        type: choice
+        default: all
+        options:
+          - all
+          - rpi4
+          - qemu
+  push:
+    tags:
+      - "v*"
+
+env:
+  BR2_DL_DIR: ${{ github.workspace }}/.br-dl
+  BR2_CCACHE_DIR: ${{ github.workspace }}/.br-ccache
+
+jobs:
+  build:
+    name: Build (${{ matrix.board }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [rpi4, qemu]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check if board should run
+        id: check
+        run: |
+          selected="${{ github.event.inputs.board || 'all' }}"
+          board="${{ matrix.board }}"
+          if [ "$selected" != "all" ] && [ "$selected" != "$board" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$board" = "qemu" ] && [ ! -f "buildroot/configs/moldura_qemu_aarch64_defconfig" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install Buildroot dependencies
+        if: steps.check.outputs.run == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache cpio file flex git \
+            libncurses-dev libssl-dev python3 rsync unzip wget xz-utils \
+            qemu-system-arm
+
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.check.outputs.run == 'true'
+        with:
+          targets: aarch64-unknown-linux-gnu
+
+      - name: Cache Buildroot downloads
+        if: steps.check.outputs.run == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.BR2_DL_DIR }}
+            ${{ env.BR2_CCACHE_DIR }}
+          key: br-${{ matrix.board }}-${{ hashFiles('scripts/buildroot.version', 'buildroot/configs/*') }}
+          restore-keys: |
+            br-${{ matrix.board }}-
+
+      - name: Build image
+        if: steps.check.outputs.run == 'true'
+        run: ./scripts/build-image.sh "${{ matrix.board }}"
+
+      - name: Run QEMU OS tests
+        if: steps.check.outputs.run == 'true' && matrix.board == 'qemu' && hashFiles('scripts/test-qemu.sh') != ''
+        run: ./scripts/test-qemu.sh
+
+      - name: Package release & OTA artifacts (rpi4)
+        if: steps.check.outputs.run == 'true' && matrix.board == 'rpi4'
+        env:
+          MOLDURA_OTA_SIGNING_KEY: ${{ secrets.MOLDURA_OTA_SIGNING_KEY }}
+        run: |
+          mkdir -p dist
+          if [ -f output/rpi4/images/sdcard.img ] && [ ! -f output/rpi4/images/sdcard.img.xz ]; then
+            xz -T0 -6 -k output/rpi4/images/sdcard.img
+          fi
+          if [ -f output/rpi4/images/sdcard.img.xz ]; then
+            cp output/rpi4/images/sdcard.img.xz dist/
+          fi
+          if [ -x scripts/make-update-bundle.sh ] && [ -n "${MOLDURA_OTA_SIGNING_KEY:-}" ]; then
+            VERSION="${GITHUB_REF_NAME:-nightly}"
+            ./scripts/make-update-bundle.sh "$VERSION" dist/
+          fi
+
+      - name: Upload image artifacts
+        if: steps.check.outputs.run == 'true' && matrix.board == 'rpi4'
+        uses: actions/upload-artifact@v4
+        with:
+          name: moldura-${{ matrix.board }}-artifacts
+          path: dist/
+          if-no-files-found: ignore
+
+  release:
+    name: Publish Release
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: moldura-rpi4-artifacts
+          path: dist/
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
