@@ -606,7 +606,6 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::server::build_router;
 
     struct AuthTestEnv {
         _tmp: TempDir,
@@ -640,7 +639,7 @@ mod tests {
 
         fn app_with_pin(&self, pin: Option<&str>) -> Router {
             let auth = AuthState::new(&self.paths, "moldura-test", pin);
-            build_router(self.web_state.clone()).layer(layer(auth))
+            crate::server::build_router_with_auth(self.web_state.clone(), auth)
         }
     }
 

@@ -344,6 +344,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/wifi")
                     .body(Body::empty())
                     .unwrap(),
@@ -360,6 +361,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/wifi")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -377,6 +379,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/wifi")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -394,6 +397,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/wifi")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -411,6 +415,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/wifi")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -431,6 +436,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/wifi")
                     .body(Body::empty())
                     .unwrap(),
@@ -450,6 +456,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/wifi")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -471,6 +478,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/wifi/scan")
                     .body(Body::empty())
                     .unwrap(),
@@ -491,6 +499,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/wifi/scan")
                     .body(Body::empty())
                     .unwrap(),
@@ -525,7 +534,13 @@ mod tests {
         for probe in probes {
             let res = app
                 .router()
-                .oneshot(Request::builder().uri(probe).body(Body::empty()).unwrap())
+                .oneshot(
+                    Request::builder()
+                        .header("host", "localhost")
+                        .uri(probe)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(
@@ -545,7 +560,13 @@ mod tests {
         for probe in probes {
             let res = app
                 .router()
-                .oneshot(Request::builder().uri(probe).body(Body::empty()).unwrap())
+                .oneshot(
+                    Request::builder()
+                        .header("host", "localhost")
+                        .uri(probe)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(

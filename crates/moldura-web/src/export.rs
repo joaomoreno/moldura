@@ -531,6 +531,7 @@ mod tests {
         let res = router
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::HEAD)
                     .uri("/api/export.zip")
                     .body(Body::empty())
@@ -575,6 +576,7 @@ mod tests {
         let res = router
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/export.zip")
                     .body(Body::empty())
                     .unwrap(),

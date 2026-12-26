@@ -689,7 +689,13 @@ mod tests {
 
         let res = app
             .router()
-            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .header("host", "localhost")
+                    .uri("/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
@@ -705,6 +711,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/styles.css")
                     .body(Body::empty())
                     .unwrap(),
@@ -724,6 +731,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/app.js")
                     .body(Body::empty())
                     .unwrap(),
@@ -744,6 +752,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/settings")
                     .body(Body::empty())
                     .unwrap(),
@@ -757,6 +766,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/does-not-exist")
                     .body(Body::empty())
                     .unwrap(),
@@ -792,6 +802,7 @@ mod tests {
         );
 
         let req = Request::builder()
+            .header("host", "localhost")
             .method(Method::POST)
             .uri("/api/photos")
             .header(
@@ -830,6 +841,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::POST)
                     .uri("/api/photos")
                     .header(
@@ -852,6 +864,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/photos?order=desc")
                     .body(Body::empty())
                     .unwrap(),
@@ -867,6 +880,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/photos?order=asc")
                     .body(Body::empty())
                     .unwrap(),
@@ -883,6 +897,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/photos?order=random")
                     .body(Body::empty())
                     .unwrap(),
@@ -896,7 +911,13 @@ mod tests {
         for path in [format!("/photos/{first_id}"), format!("/thumbs/{first_id}")] {
             let img_res = app
                 .router()
-                .oneshot(Request::builder().uri(&path).body(Body::empty()).unwrap())
+                .oneshot(
+                    Request::builder()
+                        .header("host", "localhost")
+                        .uri(&path)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
                 .await
                 .unwrap();
             assert_eq!(img_res.status(), StatusCode::OK);
@@ -927,6 +948,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::DELETE)
                     .uri(format!("/api/photos/{first_id}"))
                     .body(Body::empty())
@@ -940,6 +962,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::DELETE)
                     .uri(format!("/api/photos/{first_id}"))
                     .body(Body::empty())
@@ -953,6 +976,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri(format!("/photos/{first_id}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -970,6 +994,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/config")
                     .body(Body::empty())
                     .unwrap(),
@@ -984,7 +1009,7 @@ mod tests {
         let clamped_res = app
             .router()
             .oneshot(
-                Request::builder()
+                Request::builder().header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/config")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -1005,7 +1030,7 @@ mod tests {
         let bad_hhmm = app
             .router()
             .oneshot(
-                Request::builder()
+                Request::builder().header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/config")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -1024,6 +1049,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/config")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -1040,6 +1066,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .method(Method::PUT)
                     .uri("/api/config")
                     .header(header::CONTENT_TYPE, "application/json")
@@ -1060,6 +1087,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/status")
                     .body(Body::empty())
                     .unwrap(),
@@ -1087,6 +1115,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::builder()
+                    .header("host", "localhost")
                     .uri("/api/status")
                     .body(Body::empty())
                     .unwrap(),

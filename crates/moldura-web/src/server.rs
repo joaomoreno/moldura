@@ -97,12 +97,18 @@ fn parse_upload_concurrency_from_meminfo(meminfo: &str) -> usize {
 }
 
 pub fn build_router(state: WebState) -> Router {
+    let auth_state = auth::AuthState::from_env(&state.paths, &state.hostname);
+    build_router_with_auth(state, auth_state)
+}
+
+pub fn build_router_with_auth(state: WebState, auth_state: auth::AuthState) -> Router {
     routes::router()
         .merge(auth::router())
         .merge(export::router())
         .merge(setup::router())
         .merge(update::router())
         .fallback(routes::static_handler)
+        .layer(auth::layer(auth_state))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -189,10 +195,13 @@ pub async fn run(cfg: WebConfig) -> anyhow::Result<()> {
     }
 
     let app = build_router(state);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("serving HTTP")?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("serving HTTP")?;
 
     let _ = shutdown_tx.send(true);
     if let Some(task) = mdns_retry_task {
