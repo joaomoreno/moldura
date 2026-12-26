@@ -7,34 +7,35 @@
 - **Blocks:** 012
 - **Owned paths:**
   - `crates/moldura-web/src/processor.rs`
-  - `crates/moldura-web/Cargo.toml` (add image/EXIF/resize dependencies)
+  - (image, EXIF, resize, and CMS dependencies are pre-declared by `001`)
 
 ---
 
 ## Goal
 
-Build a fast, memory-bounded, photo-only image processing pipeline that validates uploaded files, extracts EXIF orientation and capture date, bakes in orientation, shrinks images to the display's resolution, generates `320×320` square thumbnails, and encodes baseline JPEGs.
+Build a fast, memory-bounded, photo-only image processing pipeline. It:
+- validates uploaded files
+- extracts EXIF orientation and capture date (timezone-correct)
+- bakes in the orientation
+- converts color to sRGB and flattens alpha
+- shrinks images to the display's resolution
+- generates `320×320` square thumbnails
+- encodes baseline JPEGs
 
 ---
 
 ## Context & Interface Contracts
 
-Uses `DisplayInfo`, `PhotoId`, `PhotoMeta`, and filename formatting from `001`.
+Uses `DisplayInfo`, `PhotoId`, `PhotoMeta`, and the filename formatting from `001`.
 
 ### Public API (`crates/moldura-web/src/processor.rs`)
-- `ProcessedPhoto`:
-  - `id: PhotoId`
-  - `filename: String` (`<YYYYMMDDTHHMMSSZ>_<id>.jpg`)
-  - `taken_at: DateTime<Utc>`
-  - `width: u32`
-  - `height: u32`
-  - `photo_jpeg: Vec<u8>`
-  - `thumb_jpeg: Vec<u8>`
-- `ProcessError` enum (human-readable reasons for `POST /api/photos` error reporting):
-  - `UnsupportedFormat(String)` (e.g. video, GIF, SVG, text)
-  - `ImageTooLarge` / `DecodeFailed(String)`
-  - `EncodeFailed(String)`
-- `process_upload(bytes: &[u8], target: DisplayInfo, fallback_taken_at: Option<DateTime<Utc>>) -> Result<ProcessedPhoto, ProcessError>`
+- `ProcessedPhoto`: `id`, `filename`, `taken_at: DateTime<Utc>`, `width`, `height`, `photo_jpeg: Vec<u8>`, `thumb_jpeg: Vec<u8>`.
+- `ProcessError`: errors with human-readable `Display` text, shown verbatim in `POST /api/photos` `errors[].reason`:
+  - `UnsupportedFormat(String)`: video, GIF, SVG, PDF, text, etc.
+  - `Heic`: *"HEIC/HEIF photos aren't supported. On iPhone, upload through Safari (which converts automatically) or set Settings → Camera → Formats → Most Compatible."*
+  - `ImageTooLarge { megapixels }` / `DecodeFailed(String)` / `EncodeFailed(String)`
+- `TimeHints { last_modified: Option<DateTime<Utc>>, client_now: Option<DateTime<Utc>>, server_time_synced: bool, timezone: chrono_tz::Tz }`
+- `process_upload(source: &Path /* staged file */, id: PhotoId, target: DisplayInfo, hints: TimeHints) -> Result<ProcessedPhoto, ProcessError>`. `012` computes `id` while streaming.
 
 ---
 
@@ -42,40 +43,47 @@ Uses `DisplayInfo`, `PhotoId`, `PhotoMeta`, and filename formatting from `001`.
 
 1. **Strict photo-only validation (magic bytes, not file extension):**
    - Accept only **JPEG**, **PNG**, and **WebP**.
-   - Explicitly reject videos (`mp4`/`mov` `ftyp`, `webm`/`mkv`, `avi`), animated/static `GIF`, `PDF`, `SVG`, or arbitrary binary files.
-2. **EXIF parsing (`kamadak-exif`):**
-   - Read EXIF `Orientation` tag (values `1..=8`) and apply the exact rotation/flip transformation to pixels so no EXIF orientation tag is needed in the output JPEG.
-   - Read `DateTimeOriginal`, falling back to `DateTimeDigitized`, then `DateTime`, then `fallback_taken_at` (e.g. browser `lastModified`), then `Utc::now()`.
-3. **Shrink-only display resize:**
-   - Compute target `(out_w, out_h)` preserving aspect ratio such that `out_w <= target.width` and `out_h <= target.height`.
-   - **Never upscale** images smaller than `target`.
-   - Use `fast_image_resize` (SIMD-accelerated on `aarch64` NEON and `x86_64`) with Lanczos3 or CatmullRom filter.
-4. **Thumbnail generation:**
-   - Center-crop to square and resize to `320×320` (or smaller if source is smaller, or `320×320` standard). Document choice; `320×320` baseline JPEG is ideal for the gallery grid.
-5. **Baseline JPEG encoding:**
-   - Display photo: baseline JPEG, quality `88`.
-   - Thumbnail: baseline JPEG, quality `80`.
-   - Strip bloated metadata/ICC/EXIF blobs from output to keep files small and decoding fast on RPi4.
-6. **Memory safety:**
-   - Reject absurd pixel dimensions before full allocation (e.g. > 100 MP) to protect RPi4 RAM.
+   - Detect **HEIC/HEIF** (`ftypheic`, `ftypheix`, `ftypmif1`, `ftypmsf1`) and reject it with the dedicated `Heic` message.
+   - Reject videos (`mp4`/`mov` `ftyp`, `webm`/`mkv`, `avi`), GIF, PDF, SVG, and anything else.
+2. **EXIF (`kamadak-exif`):**
+   - Apply `Orientation` `1..=8` exactly to the pixels.
+   - **Capture time:** `DateTimeOriginal` → `DateTimeDigitized` → `DateTime`. EXIF times are *naive local time*:
+     - If the matching `OffsetTimeOriginal`/`OffsetTimeDigitized`/`OffsetTime` tag exists, use it.
+     - Otherwise, interpret the time in the frame's configured `timezone`.
+     - Then convert to UTC for the filename.
+   - **Fallbacks when there is no EXIF date:** `last_modified` → `client_now` → `Utc::now()` **only if `server_time_synced`** → otherwise `client_now`. If none of these exist, use `Utc::now()` and log a warning. This prevents photos dated 1970 or to the build time when the RPi4's RTC-less clock hasn't synced yet.
+3. **Memory-bounded decode (1–2 GB RPi4 models):**
+   - Read the dimensions from the header **before** decoding. Reject anything over **50 MP**.
+   - For JPEG sources much larger than the target, use **DCT-domain downscaled decoding** (1/2, 1/4, or 1/8 size, e.g. `jpeg-decoder`'s `scale()`) to the smallest scale that still exceeds the target. This cuts peak RAM and CPU dramatically for 48 MP phone photos.
+   - Document the measured peak RSS per 12 / 24 / 48 MP input.
+4. **Color management:**
+   - If the source has an embedded ICC profile (for example, iPhone **Display P3**), **convert the pixels to sRGB** with a pure-Rust CMS (`moxcms` or `qcms`) before stripping metadata. Stripping the profile without converting makes photos look washed out.
+   - Decode CMYK/YCCK JPEGs correctly (invert Adobe CMYK) or reject them with a clear reason. Never silently produce garbage.
+5. **Alpha flattening:** composite PNG/WebP alpha over **black** (to match the letterbox bars) before JPEG encoding. 16-bit PNGs are reduced to 8-bit.
+6. **Shrink-only display resize:** preserve aspect ratio so that `out_w <= target.width` and `out_h <= target.height`. **Never upscale.** Use `fast_image_resize` (NEON/SIMD) with Lanczos3 or CatmullRom.
+7. **Thumbnail:** center-crop to a square and resize to `320×320` (smaller sources stay smaller and square).
+8. **Baseline JPEG encoding:** photos at quality `88`, thumbs at quality `80`. Strip all EXIF/ICC/XMP metadata from the output, which also removes GPS for privacy.
 
 ---
 
 ## Implementation Notes & Pitfalls
 
-- `kamadak-exif` reads from `&[u8]` wrapped in `std::io::Cursor`. Be careful: PNG and WebP may or may not have EXIF chunks; missing EXIF must never fail the upload.
-- Test all 8 EXIF orientation values (`1`..`8`) so rotated phone photos never appear sideways or upside down.
-- Use `tokio::task::spawn_blocking` when calling `process_upload` from `moldura-web` (in `012`), keeping `process_upload` itself synchronous and easy to unit-test.
+- Missing EXIF must never fail an upload. PNG/WebP may or may not have EXIF chunks.
+- Keep `process_upload` synchronous. `012` calls it in `spawn_blocking`.
+- Generate all test fixtures in code: synthetic JPEGs with each orientation, P3-tagged images, alpha PNGs, CMYK JPEGs, fake HEIC/MP4 headers.
 
 ---
 
 ## Acceptance Criteria
 
-- [ ] Rejects MP4/WebM/GIF/random bytes with `ProcessError::UnsupportedFormat`.
-- [ ] Correctly rotates/flips synthetic test images for all 8 EXIF orientations.
-- [ ] Never upscales an image smaller than `DisplayInfo`.
-- [ ] Preserves aspect ratio when shrinking landscape, portrait, and square images to fit `DisplayInfo`.
-- [ ] Outputs valid baseline JPEGs for both `photo_jpeg` and `thumb_jpeg`.
+- [ ] Rejects MP4/WebM/GIF/random bytes with `UnsupportedFormat`, and HEIC with the `Heic` message.
+- [ ] Correctly rotates/flips synthetic images for all 8 EXIF orientations.
+- [ ] EXIF times with an offset tag and without one (in a non-UTC timezone) convert to the correct UTC `taken_at`.
+- [ ] With no EXIF and `server_time_synced = false`, `taken_at` comes from `last_modified` or `client_now`, never the server's unsynced clock.
+- [ ] Never upscales and preserves aspect ratio for landscape, portrait, and square images.
+- [ ] Rejects inputs over 50 MP before allocating pixels. DCT-scaled decode is used for large JPEGs.
+- [ ] A P3-tagged red patch converts to the expected sRGB value. An alpha PNG is flattened onto black.
+- [ ] Outputs valid baseline JPEGs with no EXIF/ICC segments.
 
 ---
 

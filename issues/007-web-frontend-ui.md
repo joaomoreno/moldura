@@ -8,63 +8,75 @@
 - **Owned paths:**
   - `web/index.html`
   - `web/styles.css`
-  - `web/app.js`
+  - `web/app.js` (may be split into further ES modules under `web/`, e.g. `web/settings.js`)
 
 ---
 
 ## Goal
 
-Build a fast, zero-build, mobile-first web interface (embedded into `moldura-web` in `012`) for uploading photos from a phone or computer, browsing/deleting hosted photos, and configuring slideshow & brightness settings.
+Build a fast, zero-build, mobile-first web interface (embedded into `moldura-web` in `012`). It covers:
+- uploading photos from a phone or computer
+- browsing and deleting hosted photos
+- configuring slideshow, brightness, night dimming, and timezone
+- exporting photos, unlocking with an optional PIN, configuring Wi-Fi, and installing updates
+
+**This issue owns all web UI**, including the screens for endpoints implemented later (`019`, `020`, `021`), so those issues never touch `web/` in parallel.
 
 ---
 
 ## Context & Interface Contracts
 
-Must talk exclusively to the REST API defined in `issues/README.md`:
-- `GET /api/photos?order=desc|asc` -> `[{ id, taken_at, width, height, url, thumb_url }]`
-- `POST /api/photos` -> multipart form (`files` field, plus optional `last_modified` JSON/form field); returns `{ uploaded: [...], errors: [{ filename, reason }] }`
-- `DELETE /api/photos/:id` -> `204 No Content`
-- `GET /api/config` & `PUT /api/config` -> `{ slideshow_interval_secs, sort_order, brightness_pct, night_dim: { enabled, start_hhmm, end_hhmm, brightness_pct } }`
-- `GET /api/status` -> `{ display: { width, height, rotation_deg }, photo_count, storage_total_bytes, storage_free_bytes, uptime_secs, hostname }`
+Talks exclusively to the REST API in `issues/README.md`:
+- `GET /api/photos?order=desc|asc`, `POST /api/photos`, `DELETE /api/photos/:id`
+- `GET`/`PUT /api/config`, `GET /api/status`
+- `GET`/`POST /api/session`: optional PIN (`021`)
+- `GET /api/export.zip` (`021`)
+- `GET /api/wifi`, `GET /api/wifi/scan`, `PUT /api/wifi` (`020`)
+- `GET /api/update`, `POST /api/update` (`019`)
+
+Endpoints from later issues may return `404` until those issues land. **Feature-detect** them and hide the matching UI sections instead of showing errors.
 
 ---
 
 ## Requirements
 
-1. **Zero build step:** Pure HTML5, CSS3, and modern vanilla ES modules (`web/index.html`, `web/styles.css`, `web/app.js`) so `rust-embed` can bundle `web/` directly with zero Node/npm toolchain.
+1. **Zero build step:** pure HTML5, CSS3, and vanilla ES modules, embedded as-is by `rust-embed`. No Node or npm.
 2. **Batch photo upload:**
-   - Mobile-friendly tap-to-select (`<input type="file" multiple accept="image/jpeg,image/png,image/webp">`) + desktop drag-and-drop dropzone.
-   - Upload in small batches or sequential `XMLHttpRequest` / `fetch` chunks so progress bar updates smoothly per file and doesn't overwhelm RPi4 RAM on 50-photo phone selections.
-   - Display clear per-file upload status and any rejected-file error reasons returned by the server (e.g., if a user accidentally picks a video).
-3. **Photo gallery & management:**
-   - Responsive thumbnail grid (`loading="lazy"`) using `thumb_url`.
-   - Tap/click a thumbnail to open a lightweight lightbox preview (`url`), with a Delete button (confirm before deleting) and photo metadata (`taken_at`, dimensions).
-   - Optional multi-select mode for batch deleting multiple photos.
-4. **Settings & status drawer/tab:**
-   - Display status: detected screen resolution (`W×H`), photo count, free storage space.
-   - Controls: slideshow interval (seconds), sort order (`NewestFirst`, `OldestFirst`, `Shuffle`), brightness slider (`5–100%`), night-time dimming toggle + start/end `HH:MM` + night brightness.
-   - Save button / debounced `PUT /api/config` with clear saved/error toast feedback.
+   - Tap-to-select (`<input type="file" multiple accept="image/jpeg,image/png,image/webp">`) plus a desktop drag-and-drop zone. The restricted `accept` list makes iOS Safari transcode HEIC to JPEG automatically.
+   - Upload **one file per request, sequentially** (or 2 in parallel on desktop) with a per-file progress bar. For each file, send `last_modified` (from `File.lastModified`) and `client_now` (`new Date().toISOString()`). These matter when the frame's clock isn't synced yet (`003`).
+   - Show a clear status per file: uploaded, **duplicate (already on frame)**, or rejected with the server's reason (video, HEIC hint, too large, **storage full**). Stop the batch early on `"storage full"`.
+3. **Photo gallery and management:** responsive thumbnail grid (`loading="lazy"`, `thumb_url`). A lightbox shows `url`, `taken_at` in the frame's timezone, the dimensions, and a delete button with confirmation. Optional multi-select batch delete.
+4. **Settings and status:**
+   - **Status:** screen resolution (with a warning banner when `display_known == false`: *"Display not detected yet; photos uploaded now are sized for 1920×1080"*), photo count, free storage, hostname, IP, network state, data status (show `readonly`/`failed` prominently), time-synced, and version.
+   - **Controls:** slideshow interval, sort order (`NewestFirst`, `OldestFirst`, `Shuffle`), brightness (`5–100%`), and night dimming (toggle, start/end `HH:MM`, night brightness `0–100%`, where **0 = screen off**).
+   - **Timezone:** a selector pre-filled from `Intl.DateTimeFormat().resolvedOptions().timeZone`. If the saved config still has the default `UTC` and the browser's zone differs, offer to set it.
+   - Save with a debounced `PUT /api/config` and show a toast. Display `400` errors next to the field.
+5. **PIN unlock (`021`):** if `GET /api/session` reports `pin_required && !authenticated`, show a PIN screen before anything else. Retry after any `401`.
+6. **Export (`021`):** a "Download all photos (.zip)" link, with a note that the frame stores display-sized copies, not the originals, and is **not a backup**.
+7. **Wi-Fi (`020`):** show the current network. Scan and pick an SSID, enter a password and country, then save. Explain that a `wifi.conf` on the SD card's boot partition overrides this setting.
+8. **Update (`019`):** show the current version. Upload an update bundle with progress, then show the status (verifying → installing → rebooting → done or rolled back).
 
 ---
 
 ## Implementation Notes & Pitfalls
 
-- No external CDN dependencies (fonts, icons, Tailwind, React, etc.)! The frame may run on an isolated home LAN without internet access, so everything must be 100% self-contained in `web/`.
-- Use inline SVGs for icons (upload, trash, settings, close).
-- Ensure touch targets are >= `44×44px` for comfortable phone usage.
+- No external CDN dependencies (fonts, icons, frameworks). The frame may run on a LAN without internet.
+- Inline SVG icons. Touch targets ≥ `44×44px`.
+- All requests are same-origin and rely on the session cookie (`SameSite=Strict`). Never put the PIN in URLs or `localStorage`.
 
 ---
 
 ## Acceptance Criteria
 
-- [ ] Works offline/LAN-only with zero external network requests.
-- [ ] Mobile viewport (`375px` wide) and desktop viewport (`1280px` wide) both render cleanly without horizontal overflow.
-- [ ] Batch upload handles both accepted photos and server-reported rejected files gracefully.
-- [ ] Gallery lazy-loads thumbnails, supports lightbox preview and delete, and updates immediately after upload/delete.
-- [ ] Settings UI loads and saves `AppConfig` and displays `GET /api/status` info.
+- [ ] Works offline / LAN-only with zero external network requests.
+- [ ] Mobile (`375px`) and desktop (`1280px`) viewports render without horizontal overflow.
+- [ ] Batch upload shows uploaded, duplicate, and rejected (including HEIC and storage-full) states per file and sends `last_modified` and `client_now`.
+- [ ] Gallery lazy-loads, previews, deletes, and refreshes after upload or delete.
+- [ ] Settings load and save `AppConfig` including `timezone`, show field-level `400` errors, and display all `/api/status` fields.
+- [ ] PIN, export, Wi-Fi, and update sections feature-detect and hide cleanly when their endpoints return `404`.
 
 ---
 
 ## Verification
 
-- Serve `web/` locally or via a mock API server (or once `012` lands) and test upload, gallery, delete, and settings flows in desktop & mobile responsive viewports.
+- Serve `web/` against a mock API (or `012` once it lands) and test upload, gallery, delete, settings, PIN, export, Wi-Fi, and update flows in desktop and mobile viewports. `016` automates this.

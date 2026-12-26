@@ -24,10 +24,13 @@ Uses `AppConfig`, `NightDimSchedule`, and `MolduraPaths::time_synced_marker()` f
 - `BrightnessOutput`:
   - `software_dim_alpha: f32` (`0.0` = full brightness, `0.95` = nearly black overlay)
   - `effective_pct: u8` (`0..=100`)
+  - `screen_on: bool`: `false` only when the effective brightness is `0%` (night window with `night_dim.brightness_pct == 0`). `013` then turns the panel off via DPMS (`011`) instead of drawing black with the backlight still on.
 - `BrightnessController`:
-  - `discover(sys_backlight_root: &Path, time_synced_marker: &Path) -> Self` (default root: `/sys/class/backlight`)
+  - `discover(sys_backlight_root: &Path) -> Self` (default root: `/sys/class/backlight`)
   - `has_hardware_backlight(&self) -> bool`
-  - `update(&mut self, config: &AppConfig, now_local: NaiveTime, time_is_synced: bool) -> BrightnessOutput`
+  - `update(&mut self, config: &AppConfig, now_local: NaiveTime, time_is_synced: bool, wake_override: bool) -> BrightnessOutput`
+    - `now_local` comes from `config.local_now(Utc::now())` (`001`), i.e. the user's configured IANA **timezone**, not the system clock's UTC.
+    - `wake_override == true` (a tap-to-wake from `005`) forces day `brightness_pct` and `screen_on = true`.
 - Helper:
   - `is_in_night_window(now: NaiveTime, start_hhmm: &str, end_hhmm: &str) -> bool`
 
@@ -54,8 +57,8 @@ Uses `AppConfig`, `NightDimSchedule`, and `MolduraPaths::time_synced_marker()` f
 
 ## Implementation Notes & Pitfalls
 
-- Inject `sys_backlight_root: &Path` and `now_local: NaiveTime` + `time_is_synced: bool` so all behavior is 100% unit-testable using `tempfile::tempdir()` without root privileges or real hardware.
-- Keep `brightness` sysfs writes non-panicking.
+- Inject `sys_backlight_root: &Path`, `now_local: NaiveTime`, `time_is_synced: bool`, and `wake_override: bool` so all behavior is unit-testable with `tempfile::tempdir()`, without root or real hardware.
+- Keep `brightness` sysfs writes non-panicking. `moldura-display` may run as a non-root user, so `014` makes the `brightness` file group-writable (`video`) at boot.
 
 ---
 
@@ -65,12 +68,14 @@ Uses `AppConfig`, `NightDimSchedule`, and `MolduraPaths::time_synced_marker()` f
 - [ ] Falls back to `software_dim_alpha` when no sysfs backlight exists.
 - [ ] Correctly evaluates midnight-spanning schedules (`22:00`–`07:00` at `23:30`, `02:00`, `12:00`).
 - [ ] Ignores `night_dim` when `time_is_synced == false`.
+- [ ] Night `brightness_pct == 0` returns `screen_on = false`. `wake_override` restores day brightness.
+- [ ] With `timezone = "Europe/Lisbon"` and a UTC clock, the window is evaluated in local time (test via `AppConfig::local_now`).
 
 ---
 
 ## Verification
 
 ```bash
-cargo test -p moldura-display brightness
+cargo test -p moldura-display --no-default-features brightness
 cargo clippy -p moldura-display --all-targets -- -D warnings
 ```
