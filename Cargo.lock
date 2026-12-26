@@ -1872,13 +1872,19 @@ name = "moldura-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
+ "chrono",
+ "image",
  "moldura-core",
  "moldura-display",
  "moldura-web",
+ "moxcms 0.6.4",
+ "reqwest",
  "serde_json",
  "tempfile",
  "tokio",
  "tower",
+ "zip",
 ]
 
 [[package]]
