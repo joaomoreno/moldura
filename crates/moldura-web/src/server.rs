@@ -244,4 +244,26 @@ mod tests {
         let rpi_4gb = "MemTotal:        3884000 kB\nMemFree:         2000000 kB\n";
         assert_eq!(parse_upload_concurrency_from_meminfo(rpi_4gb), 2);
     }
+
+    #[tokio::test]
+    async fn second_instance_refuses_to_start_when_writer_lock_held() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = MolduraPaths::new(tmp.path().join("data"), tmp.path().join("run"));
+        let storage = PhotoStorage::new(paths.clone());
+        storage.ensure_dirs().unwrap();
+        let _held_lock = storage.acquire_writer_lock().unwrap();
+
+        let cfg = WebConfig {
+            paths,
+            bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+            hostname: "test-frame".to_owned(),
+            disable_mdns: true,
+        };
+
+        let err = run(cfg).await.unwrap_err();
+        assert!(
+            err.to_string().contains("acquiring single-writer lock"),
+            "unexpected error: {err:#}"
+        );
+    }
 }

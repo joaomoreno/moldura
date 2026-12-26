@@ -588,3 +588,506 @@ fn parse_timestamp(raw: &str) -> Option<DateTime<Utc>> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use axum::body::{to_bytes, Body};
+    use axum::http::{header, Method, Request, StatusCode};
+    use image::{ImageFormat, Rgb, RgbImage};
+    use moldura_core::{DisplayInfo, MolduraPaths, PhotoStorage};
+    use tempfile::TempDir;
+    use tokio::sync::Semaphore;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::server::build_router;
+
+    struct TestApp {
+        _tmp: TempDir,
+        state: WebState,
+    }
+
+    impl TestApp {
+        fn new() -> Self {
+            let tmp = tempfile::tempdir().unwrap();
+            let paths = MolduraPaths::new(tmp.path().join("data"), tmp.path().join("run"));
+            let storage = Arc::new(PhotoStorage::new(paths.clone()));
+            storage.ensure_dirs().unwrap();
+            let writer_lock = Arc::new(storage.acquire_writer_lock().unwrap());
+            storage.recover_and_cleanup(&writer_lock).unwrap();
+
+            let state = WebState {
+                storage,
+                writer_lock,
+                paths,
+                upload_semaphore: Arc::new(Semaphore::new(2)),
+                started_at: Instant::now(),
+                hostname: "test-frame".to_owned(),
+            };
+            Self { _tmp: tmp, state }
+        }
+
+        fn router(&self) -> Router {
+            build_router(self.state.clone())
+        }
+    }
+
+    fn make_image_bytes(format: ImageFormat, r: u8, g: u8, b: u8) -> Vec<u8> {
+        let mut img = RgbImage::new(64, 48);
+        for pixel in img.pixels_mut() {
+            *pixel = Rgb([r, g, b]);
+        }
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, format).unwrap();
+        buf.into_inner()
+    }
+
+    fn build_multipart_body(boundary: &str, parts: &[(&str, Option<&str>, &[u8])]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (name, filename, data) in parts {
+            body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+            if let Some(fname) = filename {
+                body.extend_from_slice(
+                    format!(
+                        "Content-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+            } else {
+                body.extend_from_slice(
+                    format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+                );
+            }
+            body.extend_from_slice(data);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        body
+    }
+
+    async fn read_json(resp: Response) -> serde_json::Value {
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn serves_embedded_web_assets_and_api_404() {
+        let app = TestApp::new();
+
+        let res = app
+            .router()
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let ct = res
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(ct.starts_with("text/html"), "unexpected content-type: {ct}");
+
+        let res_css = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/styles.css")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_css.status(), StatusCode::OK);
+        assert!(res_css
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("text/css"));
+
+        let res_js = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/app.js")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_js.status(), StatusCode::OK);
+        let js_ct = res_js
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(js_ct.contains("javascript"), "unexpected js mime: {js_ct}");
+
+        // Unknown non-API path falls back to index.html.
+        let res_spa = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/settings")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_spa.status(), StatusCode::OK);
+
+        // Unknown /api/* path returns 404 JSON, not index.html.
+        let res_api_404 = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/does-not-exist")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_api_404.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn upload_dedup_list_serve_and_delete_roundtrip() {
+        let app = TestApp::new();
+        let jpeg = make_image_bytes(ImageFormat::Jpeg, 200, 40, 40);
+        let png = make_image_bytes(ImageFormat::Png, 40, 200, 40);
+        let webp = make_image_bytes(ImageFormat::WebP, 40, 40, 200);
+        let fake_heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heic";
+        let fake_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isom";
+
+        let boundary = "MOLDURATESTBOUNDARY";
+        let body = build_multipart_body(
+            boundary,
+            &[
+                ("files[]", Some("one.jpg"), &jpeg),
+                ("files[]", Some("two.png"), &png),
+                ("files[]", Some("three.webp"), &webp),
+                ("files[]", Some("iphone.heic"), fake_heic),
+                ("files[]", Some("video.mp4"), fake_mp4),
+                ("last_modified[]", None, b"1700000001000"),
+                ("last_modified[]", None, b"1700000002000"),
+                ("last_modified[]", None, b"1700000003000"),
+                ("client_now", None, b"2024-05-01T12:00:00Z"),
+            ],
+        );
+
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri("/api/photos")
+            .header(
+                header::CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(Body::from(body))
+            .unwrap();
+
+        let res = app.router().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let json = read_json(res).await;
+
+        let uploaded = json["uploaded"].as_array().unwrap();
+        let errors = json["errors"].as_array().unwrap();
+        assert_eq!(uploaded.len(), 3);
+        assert_eq!(errors.len(), 2);
+        assert!(uploaded.iter().all(|e| e["duplicate"] == false));
+        assert!(errors[0]["reason"].as_str().unwrap().contains("HEIC"));
+        assert!(errors[1]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported"));
+
+        // Staging dir must be clean after upload.
+        assert_eq!(
+            std::fs::read_dir(app.state.paths.tmp_dir()).unwrap().count(),
+            0
+        );
+
+        // Re-uploading the same JPEG reports duplicate: true.
+        let dup_body = build_multipart_body(boundary, &[("files[]", Some("one.jpg"), &jpeg)]);
+        let dup_res = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/photos")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(dup_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup_res.status(), StatusCode::OK);
+        let dup_json = read_json(dup_res).await;
+        assert_eq!(dup_json["uploaded"].as_array().unwrap().len(), 1);
+        assert_eq!(dup_json["uploaded"][0]["duplicate"], true);
+        assert_eq!(dup_json["uploaded"][0]["id"], uploaded[0]["id"]);
+
+        // List desc & asc.
+        let list_desc = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/photos?order=desc")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_desc.status(), StatusCode::OK);
+        let desc_arr = read_json(list_desc).await;
+        let desc_items = desc_arr.as_array().unwrap();
+        assert_eq!(desc_items.len(), 3);
+
+        let list_asc = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/photos?order=asc")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_asc.status(), StatusCode::OK);
+        let asc_arr = read_json(list_asc).await;
+        let asc_items = asc_arr.as_array().unwrap();
+        assert_eq!(asc_items[0]["id"], desc_items[2]["id"]);
+
+        // Invalid order returns 400.
+        let bad_order = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/photos?order=random")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_order.status(), StatusCode::BAD_REQUEST);
+
+        // Serve photo & thumb with immutable cache headers.
+        let first_id = uploaded[0]["id"].as_str().unwrap();
+        for path in [format!("/photos/{first_id}"), format!("/thumbs/{first_id}")] {
+            let img_res = app
+                .router()
+                .oneshot(Request::builder().uri(&path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(img_res.status(), StatusCode::OK);
+            assert_eq!(
+                img_res
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                "image/jpeg"
+            );
+            assert_eq!(
+                img_res
+                    .headers()
+                    .get(header::CACHE_CONTROL)
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                IMMUTABLE_CACHE_CONTROL
+            );
+            let bytes = to_bytes(img_res.into_body(), usize::MAX).await.unwrap();
+            assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+        }
+
+        // Delete photo -> 204, then 404.
+        let del_res = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/photos/{first_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
+
+        let del_again = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method(Method::DELETE)
+                    .uri(format!("/api/photos/{first_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(del_again.status(), StatusCode::NOT_FOUND);
+
+        let photo_gone = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/photos/{first_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(photo_gone.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn config_get_put_clamps_and_validates() {
+        let app = TestApp::new();
+
+        let get_res = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_res.status(), StatusCode::OK);
+        let initial = read_json(get_res).await;
+        assert_eq!(initial["slideshow_interval_secs"], 10);
+
+        // Out-of-range numbers are clamped.
+        let clamped_res = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"slideshow_interval_secs":1,"brightness_pct":250,"timezone":"America/New_York"}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(clamped_res.status(), StatusCode::OK);
+        let clamped = read_json(clamped_res).await;
+        assert_eq!(clamped["slideshow_interval_secs"], 3);
+        assert_eq!(clamped["brightness_pct"], 100);
+        assert_eq!(clamped["timezone"], "America/New_York");
+
+        // Malformed HH:MM -> 400 { error }.
+        let bad_hhmm = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"night_dim":{"enabled":true,"start_hhmm":"25:99","end_hhmm":"07:00","brightness_pct":10}}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_hhmm.status(), StatusCode::BAD_REQUEST);
+        assert!(read_json(bad_hhmm).await["error"].is_string());
+
+        // Unknown timezone -> 400 { error }.
+        let bad_tz = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"timezone":"Mars/Olympus"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_tz.status(), StatusCode::BAD_REQUEST);
+        assert!(read_json(bad_tz).await["error"].is_string());
+
+        // Bad JSON type -> 400 { error }.
+        let bad_type = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PUT)
+                    .uri("/api/config")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"slideshow_interval_secs":"fast"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_type.status(), StatusCode::BAD_REQUEST);
+        assert!(read_json(bad_type).await["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn status_reports_display_known_and_system_fields() {
+        let app = TestApp::new();
+
+        let res1 = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res1.status(), StatusCode::OK);
+        let st1 = read_json(res1).await;
+        assert_eq!(st1["display_known"], false);
+        assert_eq!(st1["hostname"], "test-frame");
+        assert_eq!(st1["photo_count"], 0);
+        assert_eq!(st1["time_synced"], false);
+
+        app.state
+            .storage
+            .write_display_info(&DisplayInfo {
+                width: 1280,
+                height: 800,
+                rotation_deg: 90,
+            })
+            .unwrap();
+        std::fs::write(app.state.paths.time_synced_marker(), b"").unwrap();
+
+        let res2 = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/status")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.status(), StatusCode::OK);
+        let st2 = read_json(res2).await;
+        assert_eq!(st2["display_known"], true);
+        assert_eq!(st2["display"]["width"], 1280);
+        assert_eq!(st2["display"]["height"], 800);
+        assert_eq!(st2["display"]["rotation_deg"], 90);
+        assert_eq!(st2["time_synced"], true);
+    }
+}
