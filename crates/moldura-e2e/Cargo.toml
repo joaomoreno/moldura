@@ -15,5 +15,11 @@ tokio.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 tempfile.workspace = true
 tower.workspace = true
+image.workspace = true
+moxcms.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+zip.workspace = true
