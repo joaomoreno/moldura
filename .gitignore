@@ -5,3 +5,9 @@ Thumbs.db
 # Environment
 .env
 .env.local
+
+# Rust & Build artifacts
+target/
+test-artifacts/
+buildroot-src/
+output/

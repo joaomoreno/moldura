@@ -1,0 +1,19 @@
+[package]
+name = "moldura-e2e"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+moldura-core.workspace = true
+moldura-web.workspace = true
+moldura-display.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tower.workspace = true

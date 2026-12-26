@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/moldura-core",
+    "crates/moldura-web",
+    "crates/moldura-display",
+    "crates/moldura-e2e",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88.0"
+license = "MIT"
+
+[workspace.dependencies]
+moldura-core = { path = "crates/moldura-core" }
+moldura-web = { path = "crates/moldura-web" }
+moldura-display = { path = "crates/moldura-display" }
+
+# Core / Shared
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+notify = "7"
+sha2 = "0.10"
+rustix = { version = "0.38", features = ["fs"] }
+
+# Web
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["multipart"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["limit", "trace"] }
+rust-embed = "8"
+mime_guess = "2"
+mdns-sd = "0.13"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+fast_image_resize = { version = "5", features = ["image"] }
+kamadak-exif = "0.6"
+jpeg-decoder = "0.3"
+moxcms = "0.6"
+zip = { version = "2", default-features = false, features = ["time"] }
+hmac = "0.12"
+ed25519-dalek = "2"
+tar = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "stream"] }
+webpki-roots = "0.26"
+uuid = { version = "1", features = ["v4"] }
+
+# Display
+glow = "0.16"
+lru = "0.12"
+zune-jpeg = "0.4"
+rand = "0.8"
+qrcodegen = "1.8"
+winit = "0.30"
+glutin = "0.32"
+glutin-winit = "0.5"
+raw-window-handle = "0.6"
+drm = "0.14"
+gbm = { version = "0.18", default-features = false, features = ["drm-support"] }
+khronos-egl = { version = "6", features = ["dynamic"] }
+evdev = "0.12"
+
+# Dev / Test
+tempfile = "3"
