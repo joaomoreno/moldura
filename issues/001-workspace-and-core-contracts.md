@@ -67,11 +67,12 @@ Each stub holds the public type and function signatures from the owning issue's 
 
 ### Status Types (`crates/moldura-core/src/status.rs`)
 Written by OS scripts into `MOLDURA_RUN_DIR` and read by `moldura-display` (status overlay) and `moldura-web` (`/api/status`):
-- `NetworkStatus` (`<run>/network.json`): `{ state: "unconfigured" | "connecting" | "connected" | "failed" | "setup_ap", interface: Option<String>, ssid: Option<String>, ip: Option<String>, hostname: String }`
+- `NetworkStatus` (`<run>/network.json`): `{ state: "unconfigured" | "connecting" | "connected" | "failed" | "setup_ap", interface: Option<String>, ssid: Option<String>, ip: Option<String>, hostname: String, ap: Option<{ ssid: String, password: String }> }` (`ap` is set only in `setup_ap`, see `020`)
 - `DataStatus` (`<run>/data-status`, one word): `ok` | `readonly` | `failed`.
 - Both have tolerant parsers: a missing or corrupt file reads as `unknown` (and is never a panic).
 
 ### Config Semantics (`crates/moldura-core/src/config.rs`)
+- **Forward and backward compatible:** every field is `#[serde(default)]` and unknown fields are ignored (no `deny_unknown_fields`). Older and newer versions can then read each other's `config.json`, which A/B update rollback needs (`019`). Status JSON types follow the same rule.
 - `AppConfig::validate(self) -> Result<AppConfig, ConfigError>`:
   - **Clamps** out-of-range numeric values silently.
   - **Rejects** (`ConfigError`, which maps to HTTP `400`) malformed `HH:MM` strings, unknown `timezone` names, and wrong JSON types.
@@ -92,8 +93,8 @@ Written by OS scripts into `MOLDURA_RUN_DIR` and read by `moldura-display` (stat
 1. Root `Cargo.toml`: `resolver = "2"`; members `crates/moldura-core`, `crates/moldura-web`, `crates/moldura-display`, `crates/moldura-e2e`; `[workspace.package] rust-version = "<MSRV>"`.
 2. **Declare all anticipated dependencies up front** in `[workspace.dependencies]` and in each crate's `Cargo.toml` (feature-gated where relevant). This avoids parallel edits to `Cargo.toml`. Anticipated dependencies:
    - Core: `serde`, `serde_json`, `chrono`, `chrono-tz`, `thiserror`, `anyhow`, `tracing`, `tracing-subscriber`, `notify`, `sha2`, `rustix` (statvfs/flock).
-   - Web: `tokio`, `axum`, `tower`, `tower-http`, `rust-embed`, `mdns-sd`, `image`, `fast_image_resize`, `kamadak-exif`, `jpeg-decoder`/`zune-jpeg`, `moxcms` or `qcms`, `async_zip` or `zip`.
-   - Display: `glow`, `lru`, `zune-jpeg`, `rand`; `winit`/`glutin`/`glutin-winit`/`raw-window-handle` (desktop); `drm`/`gbm`/`khronos-egl`/`evdev` (drm).
+   - Web: `tokio`, `axum`, `tower`, `tower-http`, `rust-embed`, `mdns-sd`, `image`, `fast_image_resize`, `kamadak-exif`, `jpeg-decoder`/`zune-jpeg`, `moxcms` or `qcms`, `async_zip` or `zip`, `hmac`, `ed25519-dalek`, `tar`.
+   - Display: `glow`, `lru`, `zune-jpeg`, `rand`, `qrcodegen`; `winit`/`glutin`/`glutin-winit`/`raw-window-handle` (desktop); `drm`/`gbm`/`khronos-egl`/`evdev` (drm).
    - Dev: `tempfile`.
 3. **`rust-toolchain.toml` pins a channel no newer than the `host-rust` version shipped by the pinned Buildroot release (`018`).** Set `rust-version` (MSRV) to match, so dependency upgrades that need a newer compiler fail in CI instead of in the Buildroot build.
 4. Implement `types.rs`, `config.rs`, `status.rs`, `paths.rs`, and `error.rs` with `Default`, `Serialize`, and `Deserialize`, plus validation.

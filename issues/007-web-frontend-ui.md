@@ -63,6 +63,7 @@ Endpoints from later issues may return `404` until those issues land. **Feature-
 - No external CDN dependencies (fonts, icons, frameworks). The frame may run on a LAN without internet.
 - Inline SVG icons. Touch targets ≥ `44×44px`.
 - All requests are same-origin and rely on the session cookie (`SameSite=Strict`). Never put the PIN in URLs or `localStorage`.
+- The UI must work under `021`'s CSP (`default-src 'self'`): **no inline `<script>`, no inline `style="..."` attributes, and no `on*=` handler attributes.** Put all JS in modules and all CSS in `styles.css`. Use classes or `element.style` from JS.
 
 ---
 

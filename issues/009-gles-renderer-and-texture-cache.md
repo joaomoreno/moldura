@@ -68,6 +68,7 @@ pub trait DisplayBackend {
 6. **Status Overlay (`status_overlay.rs`):**
    - Renders the `StatusOverlay` from `RenderView` (`005`) as a small, unobtrusive bitmap-font badge or banner. Typical messages: "NO WI-FI CONFIGURED", "CONNECTING…", "STORAGE ERROR — READ-ONLY", "STORAGE FULL", hostname/IP.
    - Persistent for errors. Transient (about 10 s after boot or after a gallery open) for info such as the IP.
+   - In `setup_ap` mode (`020`), show the hotspot SSID and password plus a **QR code** (`WIFI:T:WPA;S:<ssid>;P:<pw>;;`) generated with pure-Rust `qrcodegen` and drawn as a texture.
 7. **Missing thumbnails:** draw a neutral placeholder tile when a thumb file is missing or fails to decode, and never panic.
 8. **Async Decode & Bounded LRU Texture Cache (`textures.rs`):**
    - Decode JPEGs on a background worker thread (`image` or `zune-jpeg`) so the 60fps render thread never stalls.
