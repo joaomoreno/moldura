@@ -394,11 +394,17 @@ async fn delete_photo(
     }
 }
 
-async fn serve_photo(State(state): State<WebState>, AxumPath(raw_id): AxumPath<String>) -> Response {
+async fn serve_photo(
+    State(state): State<WebState>,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Response {
     serve_image(&state, &raw_id, false).await
 }
 
-async fn serve_thumb(State(state): State<WebState>, AxumPath(raw_id): AxumPath<String>) -> Response {
+async fn serve_thumb(
+    State(state): State<WebState>,
+    AxumPath(raw_id): AxumPath<String>,
+) -> Response {
     serve_image(&state, &raw_id, true).await
 }
 
@@ -451,7 +457,10 @@ async fn put_config(State(state): State<WebState>, body: Bytes) -> Response {
     let parsed: AppConfig = match serde_json::from_slice(&body) {
         Ok(cfg) => cfg,
         Err(err) => {
-            return json_error(StatusCode::BAD_REQUEST, format!("invalid config JSON: {err}"));
+            return json_error(
+                StatusCode::BAD_REQUEST,
+                format!("invalid config JSON: {err}"),
+            );
         }
     };
 
@@ -809,7 +818,9 @@ mod tests {
 
         // Staging dir must be clean after upload.
         assert_eq!(
-            std::fs::read_dir(app.state.paths.tmp_dir()).unwrap().count(),
+            std::fs::read_dir(app.state.paths.tmp_dir())
+                .unwrap()
+                .count(),
             0
         );
 

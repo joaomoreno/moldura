@@ -50,9 +50,9 @@ impl WebConfig {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "moldura".to_owned());
 
-        let disable_mdns = std::env::var("MOLDURA_DISABLE_MDNS")
-            .ok()
-            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+        let disable_mdns = std::env::var("MOLDURA_DISABLE_MDNS").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        });
 
         Self {
             paths: MolduraPaths::from_env(),
