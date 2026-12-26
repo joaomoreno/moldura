@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Moldura</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <!-- PIN Unlock Gate (021) -->
+  <section id="pin-screen" class="pin-screen hidden" aria-label="PIN Unlock">
+    <div class="pin-card">
+      <div class="pin-brand">
+        <svg class="brand-icon" viewBox="0 0 24 24" width="32" height="32" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+          <circle cx="8.5" cy="9.5" r="1.5" fill="currentColor"/>
+          <path d="M21 16l-5-5L5 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <h1>Moldura</h1>
+      </div>
+      <p class="muted">Enter your frame PIN to continue.</p>
+      <form id="pin-form" class="stack">
+        <label class="field">
+          <span class="field-label">PIN</span>
+          <input id="pin-input" type="password" inputmode="numeric" autocomplete="current-password" required autofocus>
+        </label>
+        <p id="pin-error" class="field-error hidden" role="alert"></p>
+        <button type="submit" id="pin-submit" class="btn btn-primary">Unlock</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- Main Application -->
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <svg class="brand-icon" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+            <circle cx="8.5" cy="9.5" r="1.5" fill="currentColor"/>
+            <path d="M21 16l-5-5L5 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="brand-name">Moldura</span>
+          <span id="header-hostname" class="badge hidden"></span>
+        </div>
+        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm hidden" aria-label="Lock frame">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <rect x="5" y="11" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/>
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span>Lock</span>
+        </button>
+      </div>
+      <nav class="tabs" aria-label="Primary navigation">
+        <button type="button" class="tab is-active" data-tab="photos" aria-selected="true">Photos</button>
+        <button type="button" class="tab" data-tab="settings" aria-selected="false">Settings</button>
+        <button type="button" class="tab" data-tab="system" aria-selected="false">System</button>
+      </nav>
+    </header>
+
+    <main class="main-content">
+      <!-- Global Banners -->
+      <div id="setup-ap-banner" class="banner banner-info hidden" role="status">
+        <div>
+          <strong>Wi-Fi setup mode:</strong> Connect your frame to a Wi-Fi network to finish setup.
+        </div>
+        <button type="button" id="setup-ap-go-wifi" class="btn btn-sm btn-primary">Configure Wi-Fi</button>
+      </div>
+      <div id="data-status-banner" class="banner banner-danger hidden" role="alert"></div>
+      <div id="display-unknown-banner" class="banner banner-warn hidden" role="status">
+        Display not detected yet; photos uploaded now are sized for 1920&times;1080.
+      </div>
+
+      <!-- TAB: Photos -->
+      <section id="tab-photos" class="tab-panel" aria-label="Photos">
+        <!-- Upload Card -->
+        <section class="card upload-card" aria-label="Upload photos">
+          <div id="drop-zone" class="drop-zone">
+            <svg viewBox="0 0 24 24" width="32" height="32" class="drop-icon" aria-hidden="true">
+              <path d="M12 16V4m0 0l-4 4m4-4l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+            <p class="drop-title">Add photos to your frame</p>
+            <p class="muted drop-hint">JPEG, PNG, or WebP. Drag &amp; drop here or select from device.</p>
+            <label class="btn btn-primary file-picker-btn">
+              <span>Choose Photos</span>
+              <input id="file-input" type="file" multiple accept="image/jpeg,image/png,image/webp" class="visually-hidden">
+            </label>
+          </div>
+
+          <div id="upload-summary" class="upload-summary hidden">
+            <span id="upload-summary-text"></span>
+            <button id="upload-clear-btn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+          </div>
+          <div id="upload-storage-banner" class="banner banner-danger hidden" role="alert">
+            Storage is full. Delete some photos before uploading more.
+          </div>
+          <ul id="upload-queue" class="upload-queue hidden" aria-live="polite"></ul>
+        </section>
+
+        <!-- Gallery Card -->
+        <section class="card" aria-label="Photo gallery">
+          <div class="card-header">
+            <div class="gallery-title-row">
+              <h2>Photos <span id="gallery-count" class="muted"></span></h2>
+            </div>
+            <div class="gallery-actions">
+              <select id="gallery-order" aria-label="Gallery sort order" class="select-sm">
+                <option value="desc">Newest first</option>
+                <option value="asc">Oldest first</option>
+              </select>
+              <button id="gallery-select-btn" type="button" class="btn btn-secondary btn-sm">Select</button>
+            </div>
+          </div>
+
+          <div id="gallery-batch-bar" class="batch-bar hidden">
+            <span id="gallery-selected-count">0 selected</span>
+            <div class="batch-bar-actions">
+              <button id="gallery-select-all-btn" type="button" class="btn btn-ghost btn-sm">Select all</button>
+              <button id="gallery-delete-selected-btn" type="button" class="btn btn-danger btn-sm" disabled>Delete selected</button>
+              <button id="gallery-cancel-select-btn" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+            </div>
+          </div>
+
+          <div id="gallery-empty" class="empty-state hidden">
+            <p>No photos on the frame yet.</p>
+            <p class="muted">Upload photos above to start the slideshow.</p>
+          </div>
+
+          <div id="gallery-grid" class="photo-grid" role="list"></div>
+        </section>
+      </section>
+
+      <!-- TAB: Settings -->
+      <section id="tab-settings" class="tab-panel hidden" aria-label="Settings">
+        <form id="settings-form" class="stack" novalidate>
+          <section class="card stack">
+            <h2>Slideshow &amp; Display</h2>
+
+            <div class="field">
+              <label for="cfg-interval" class="field-label">Slideshow interval (seconds)</label>
+              <input id="cfg-interval" name="slideshow_interval_secs" type="number" min="3" max="3600" step="1">
+              <p class="field-hint">Between 3 and 3600 seconds.</p>
+              <p class="field-error hidden" data-error-for="slideshow_interval_secs"></p>
+            </div>
+
+            <div class="field">
+              <label for="cfg-sort" class="field-label">Slideshow order</label>
+              <select id="cfg-sort" name="sort_order">
+                <option value="desc">Newest first</option>
+                <option value="asc">Oldest first</option>
+                <option value="shuffle">Shuffle</option>
+              </select>
+              <p class="field-error hidden" data-error-for="sort_order"></p>
+            </div>
+
+            <div class="field">
+              <div class="field-label-row">
+                <label for="cfg-brightness" class="field-label">Brightness</label>
+                <span id="cfg-brightness-val" class="value-pill">100%</span>
+              </div>
+              <input id="cfg-brightness" name="brightness_pct" type="range" min="5" max="100" step="1">
+              <p class="field-error hidden" data-error-for="brightness_pct"></p>
+            </div>
+          </section>
+
+          <section class="card stack">
+            <h2>Night Dimming</h2>
+            <label class="toggle-row">
+              <input id="cfg-night-enabled" name="night_dim.enabled" type="checkbox">
+              <span>Enable scheduled night dimming</span>
+            </label>
+
+            <div class="grid-2">
+              <div class="field">
+                <label for="cfg-night-start" class="field-label">Start time (24h HH:MM)</label>
+                <input id="cfg-night-start" name="night_dim.start_hhmm" type="text" placeholder="22:00" pattern="[0-2][0-9]:[0-5][0-9]" maxlength="5">
+                <p class="field-error hidden" data-error-for="night_dim.start_hhmm"></p>
+              </div>
+              <div class="field">
+                <label for="cfg-night-end" class="field-label">End time (24h HH:MM)</label>
+                <input id="cfg-night-end" name="night_dim.end_hhmm" type="text" placeholder="07:00" pattern="[0-2][0-9]:[0-5][0-9]" maxlength="5">
+                <p class="field-error hidden" data-error-for="night_dim.end_hhmm"></p>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="field-label-row">
+                <label for="cfg-night-brightness" class="field-label">Night brightness</label>
+                <span id="cfg-night-brightness-val" class="value-pill">15%</span>
+              </div>
+              <input id="cfg-night-brightness" name="night_dim.brightness_pct" type="range" min="0" max="100" step="1">
+              <p class="field-hint">0% turns the screen off (tap the screen to wake it for 60 s).</p>
+              <p class="field-error hidden" data-error-for="night_dim.brightness_pct"></p>
+            </div>
+          </section>
+
+          <section class="card stack">
+            <h2>Timezone</h2>
+            <div id="tz-suggestion" class="banner banner-info hidden">
+              <span id="tz-suggestion-text"></span>
+              <button id="tz-apply-btn" type="button" class="btn btn-sm btn-primary">Use Browser Timezone</button>
+            </div>
+            <div class="field">
+              <label for="cfg-timezone" class="field-label">Frame timezone (IANA)</label>
+              <select id="cfg-timezone" name="timezone"></select>
+              <p class="field-hint">Used for photo timestamps and night dimming schedule.</p>
+              <p class="field-error hidden" data-error-for="timezone"></p>
+            </div>
+            <p id="settings-form-error" class="field-error hidden" role="alert"></p>
+          </section>
+        </form>
+      </section>
+
+      <!-- TAB: System (Status, Wi-Fi, Updates, Export) -->
+      <section id="tab-system" class="tab-panel hidden" aria-label="System">
+        <div id="system-sections" class="stack">
+          <!-- Wi-Fi (020) -->
+          <section id="wifi-section" class="card stack hidden" aria-label="Wi-Fi configuration">
+            <div class="card-header">
+              <h2>Wi-Fi</h2>
+              <span id="wifi-state-badge" class="badge"></span>
+            </div>
+            <p class="muted" id="wifi-current-info"></p>
+            <p class="field-hint">Note: a <code>wifi.conf</code> file on the SD card's boot partition overrides this setting.</p>
+
+            <div class="row-actions">
+              <button id="wifi-scan-btn" type="button" class="btn btn-secondary">Scan Networks</button>
+            </div>
+            <ul id="wifi-scan-list" class="wifi-scan-list hidden"></ul>
+
+            <form id="wifi-form" class="stack" novalidate>
+              <div class="field">
+                <label for="wifi-ssid" class="field-label">Network Name (SSID)</label>
+                <input id="wifi-ssid" type="text" maxlength="32" required autocomplete="off">
+              </div>
+              <div class="field">
+                <label for="wifi-psk" class="field-label">Password</label>
+                <div class="input-with-btn">
+                  <input id="wifi-psk" type="password" maxlength="64" autocomplete="off">
+                  <button id="wifi-psk-toggle" type="button" class="btn btn-ghost btn-sm">Show</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="wifi-country" class="field-label">Country Code (2-letter ISO)</label>
+                <input id="wifi-country" type="text" maxlength="2" placeholder="US" required>
+              </div>
+              <p id="wifi-error" class="field-error hidden" role="alert"></p>
+              <button id="wifi-save-btn" type="submit" class="btn btn-primary">Save &amp; Connect</button>
+            </form>
+          </section>
+
+          <!-- Updates (019) -->
+          <section id="update-section" class="card stack hidden" aria-label="Software updates">
+            <div class="card-header">
+              <h2>Software Update</h2>
+              <span id="update-state-badge" class="badge">idle</span>
+            </div>
+
+            <dl class="kv-list">
+              <div><dt>Current version</dt><dd id="update-current-version">-</dd></div>
+              <div><dt>Active slot</dt><dd id="update-slot">-</dd></div>
+              <div><dt>Last checked</dt><dd id="update-last-check">-</dd></div>
+            </dl>
+
+            <div id="update-available-box" class="banner banner-info hidden">
+              <div class="stack-sm">
+                <strong id="update-avail-title">Update available</strong>
+                <p id="update-avail-notes" class="muted"></p>
+                <p id="update-avail-size" class="field-hint"></p>
+              </div>
+            </div>
+
+            <div id="update-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-track">
+                <div id="update-progress-bar" class="progress-fill"></div>
+              </div>
+              <span id="update-progress-label" class="field-hint"></span>
+            </div>
+
+            <p id="update-message" class="muted hidden"></p>
+            <p id="update-error" class="field-error hidden" role="alert"></p>
+
+            <div class="row-actions">
+              <button id="update-check-btn" type="button" class="btn btn-secondary">Check for Updates</button>
+              <button id="update-install-btn" type="button" class="btn btn-primary hidden">Install Now</button>
+            </div>
+            <p id="update-reboot-warn" class="field-hint hidden">
+              Installing reboots the frame (about 1 minute). If the new version fails to start, it rolls back automatically.
+            </p>
+
+            <div class="divider"></div>
+            <label class="toggle-row">
+              <input id="cfg-auto-check" type="checkbox">
+              <span>Automatically check for updates daily</span>
+            </label>
+            <label class="toggle-row">
+              <input id="cfg-auto-install" type="checkbox">
+              <span>Automatically install updates during night dimming</span>
+            </label>
+
+            <details class="manual-update">
+              <summary>Manual update (.mup bundle)</summary>
+              <form id="manual-update-form" class="stack">
+                <p class="field-hint">Upload a signed <code>.mup</code> update bundle offline.</p>
+                <input id="manual-update-file" type="file" accept=".mup,application/x-tar">
+                <div id="manual-update-progress-wrap" class="progress-wrap hidden">
+                  <div class="progress-track">
+                    <div id="manual-update-progress-bar" class="progress-fill"></div>
+                  </div>
+                  <span id="manual-update-progress-label" class="field-hint"></span>
+                </div>
+                <button id="manual-update-btn" type="submit" class="btn btn-secondary">Upload &amp; Install Bundle</button>
+              </form>
+            </details>
+          </section>
+
+          <!-- Export (021) -->
+          <section id="export-section" class="card stack hidden" aria-label="Export photos">
+            <h2>Export Photos</h2>
+            <p class="muted">
+              The frame stores display-sized copies, not the original camera files, and is <strong>not a backup</strong>.
+            </p>
+            <div>
+              <a id="export-link" href="/api/export.zip" download class="btn btn-secondary">
+                Download all photos (.zip)
+              </a>
+            </div>
+          </section>
+
+          <!-- Status -->
+          <section class="card stack" aria-label="Frame status">
+            <div class="card-header">
+              <h2>Frame Status</h2>
+              <button id="status-refresh-btn" type="button" class="btn btn-ghost btn-sm">Refresh</button>
+            </div>
+            <dl id="status-list" class="kv-list">
+              <div><dt>Display</dt><dd id="st-display">-</dd></div>
+              <div><dt>Photos</dt><dd id="st-photos">-</dd></div>
+              <div><dt>Storage</dt><dd id="st-storage">-</dd></div>
+              <div><dt>Hostname</dt><dd id="st-hostname">-</dd></div>
+              <div><dt>IP address</dt><dd id="st-ip">-</dd></div>
+              <div><dt>Network</dt><dd id="st-network">-</dd></div>
+              <div><dt>Data partition</dt><dd id="st-data">-</dd></div>
+              <div><dt>Time synced</dt><dd id="st-time">-</dd></div>
+              <div><dt>Uptime</dt><dd id="st-uptime">-</dd></div>
+              <div><dt>Version</dt><dd id="st-version">-</dd></div>
+            </dl>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Lightbox Modal -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Photo preview">
+    <div class="lightbox-backdrop" id="lightbox-backdrop"></div>
+    <div class="lightbox-dialog">
+      <div class="lightbox-toolbar">
+        <div class="lightbox-nav">
+          <button id="lightbox-prev" type="button" class="btn btn-ghost btn-icon" aria-label="Previous photo">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path d="M15 18l-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+          <button id="lightbox-next" type="button" class="btn btn-ghost btn-icon" aria-label="Next photo">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+              <path d="M9 18l6-6-6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </div>
+        <button id="lightbox-close" type="button" class="btn btn-ghost btn-icon" aria-label="Close preview">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <path d="M18 6L6 18M6 6l12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div class="lightbox-stage">
+        <img id="lightbox-img" src="" alt="Selected photo">
+      </div>
+      <div class="lightbox-footer">
+        <div class="lightbox-meta">
+          <div id="lightbox-date" class="lightbox-date"></div>
+          <div id="lightbox-dims" class="muted"></div>
+        </div>
+        <div class="lightbox-delete-wrap">
+          <button id="lightbox-delete-btn" type="button" class="btn btn-danger btn-sm">Delete</button>
+          <div id="lightbox-delete-confirm" class="confirm-inline hidden">
+            <span>Delete?</span>
+            <button id="lightbox-delete-yes" type="button" class="btn btn-danger btn-sm">Yes, delete</button>
+            <button id="lightbox-delete-no" type="button" class="btn btn-ghost btn-sm">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+</body>
+</html>
