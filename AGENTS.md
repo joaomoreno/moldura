@@ -9,7 +9,7 @@ See [issues/README.md](issues/README.md) for the full architecture decisions, sh
 ## 1. Git & SCM Workflow
 
 - **Branch per issue:** Always work on a dedicated branch named `issue/NNN-short-slug` (e.g., `issue/002-atomic-storage`).
-- **Commit early and often:** Make small, atomic, compiling commits as you progress (e.g., scaffolding → core logic → unit tests → integration/visual fixes).
+- **Commit early and often, and push after every commit:** Make small, atomic, compiling commits as you progress (e.g., scaffolding → core logic → unit tests → integration/visual fixes), and `git push` each one right away so work is never stranded locally and sibling agents and CI see it.
 - **Conventional Commits:** Use clear prefixes (`feat`, `fix`, `test`, `docs`, `chore`, `refactor`) with a scope when helpful, e.g.:
   - `feat(core): add atomic_write and two-phase photo commit`
   - `test(core): add power-loss recovery tests for orphan thumbs`
@@ -44,8 +44,12 @@ Run these checks before committing or merging any Rust or script change:
 ```bash
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p moldura-display --no-default-features --all-targets -- -D warnings
+cargo clippy -p moldura-display --no-default-features --features drm-backend -- -D warnings
 cargo test --workspace
 ```
+
+`moldura-display` defaults to `desktop-backend`, so the plain workspace commands never check the production `drm-backend` path. The two extra `clippy` lines cover it. CI (`018`) runs the same matrix.
 
 For shell scripts (init scripts, test harnesses):
 
@@ -60,4 +64,6 @@ sh -n <script>
 
 - **Check dependencies first:** Before picking up an issue, verify all issues listed in its `Depends on:` field are complete on `main`.
 - **Respect `Owned paths:`:** Only modify files listed in your issue's `Owned paths` (unless fixing a verified contract bug coordinated across issues) so sibling agents working in parallel never hit merge conflicts.
+- **Module stubs already exist:** `001` creates every module file as a compiling stub and declares all of them in each crate's `lib.rs`. Replace your stub's body; never edit `lib.rs`.
+- **`Cargo.toml` / `Cargo.lock` are shared, append-only files:** `001` pre-declares the anticipated dependencies. If you truly need a new one, add a single dependency line to your crate's `Cargo.toml` (and `[workspace.dependencies]`), regenerate `Cargo.lock` on rebase, and mention it in your PR.
 - **Keep contracts consistent:** Do not alter shared on-disk paths, JSON schemas, or REST endpoints documented in [issues/README.md](issues/README.md) without updating the contract and notifying dependent issues.

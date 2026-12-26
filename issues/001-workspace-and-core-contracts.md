@@ -4,23 +4,25 @@
 - **Wave:** 0
 - **Area:** Workspace / Core
 - **Depends on:** None
-- **Blocks:** 002, 003, 004, 005, 006, 007, 009, 010, 011
+- **Blocks:** 002, 003, 004, 005, 006, 007, 009, 010, 011, 018
 - **Owned paths:**
-  - `Cargo.toml`
+  - `Cargo.toml`, `Cargo.lock` (committed)
+  - `rust-toolchain.toml`
   - `.gitignore` (add `target/`, `test-artifacts/`)
   - `rustfmt.toml` (optional)
   - `crates/moldura-core/Cargo.toml`
-  - `crates/moldura-core/src/{lib.rs,types.rs,config.rs,paths.rs,error.rs}`
+  - `crates/moldura-core/src/{lib.rs,types.rs,config.rs,paths.rs,error.rs,status.rs}`
   - `crates/moldura-web/Cargo.toml`
-  - `crates/moldura-web/src/main.rs` (skeleton)
+  - `crates/moldura-web/src/{lib.rs,main.rs}`
   - `crates/moldura-display/Cargo.toml`
-  - `crates/moldura-display/src/main.rs` (skeleton)
+  - `crates/moldura-display/src/{lib.rs,main.rs}`
+  - **Stub files** for every module owned by later issues (see "Module Skeleton" below). The owning issue replaces the stub body.
 
 ---
 
 ## Goal
 
-Set up the Rust Cargo workspace and define all shared domain types, path conventions, configuration schemas, and error types in `moldura-core` so Wave 1 agents can build storage, image processing, state machines, and UIs in parallel against stable contracts.
+Set up the Rust Cargo workspace and define all shared domain types, path conventions, configuration schemas, status types, and error types in `moldura-core`. Also pre-create **every module file** (as a compiling stub) so Wave 1+ agents only touch their own files, with no `mod` lines or other shared edits needed.
 
 ---
 
@@ -28,76 +30,94 @@ Set up the Rust Cargo workspace and define all shared domain types, path convent
 
 ### Workspace Layout
 - `crates/moldura-core`: library crate shared by both binaries.
-- `crates/moldura-web`: binary crate (`moldura-web`).
-- `crates/moldura-display`: binary crate (`moldura-display`) with feature flags:
-  - `desktop-backend` (for local windowed testing)
-  - `drm-backend` (for Raspberry Pi 4 DRM/KMS + GBM/EGL + evdev)
+- `crates/moldura-web`: **library + binary** crate. `src/lib.rs` holds all logic (including `build_router`). `src/main.rs` is a thin wrapper, so integration tests (`015`) can `use moldura_web::...`.
+- `crates/moldura-display`: **library + binary** crate. `src/lib.rs` exposes `AppState`, `GestureRecognizer`, the brightness and layout logic, etc. `src/main.rs` is a thin wrapper. Feature flags:
+  - `desktop-backend` (`winit` + `glutin`, for local windowed testing). **Default feature.**
+  - `drm-backend` (Raspberry Pi 4 DRM/KMS + GBM/EGL + evdev). Production builds use `--no-default-features --features drm-backend`.
+  - With `--no-default-features` (no backend), the lib still compiles and all pure-logic tests run on any OS. The binary prints a clear error at startup if no backend is compiled in.
+- `crates/moldura-e2e`: test-only crate (`publish = false`, empty `src/lib.rs`). Its `tests/` dir is owned by `015`. Root-level `tests/` is **not** used, because a virtual workspace manifest never compiles it.
+
+### Module Skeleton (created by 001 as stubs)
+Each stub holds the public type and function signatures from the owning issue's contract, with `todo!()` bodies, so contracts are compiler-checked from day one.
+
+| Crate | Module files (owner issue) |
+| --- | --- |
+| `moldura-core` | `storage.rs` (002), `watcher.rs` (002), `index.rs` (002) |
+| `moldura-web` | `processor.rs` (003), `server.rs`/`routes.rs`/`mdns.rs` (012), `auth.rs`/`export.rs` (021), `update.rs` (019), `setup.rs` (020) |
+| `moldura-display` | `input.rs`/`gesture.rs` (004), `state.rs`/`layout.rs`/`shuffle.rs` (005), `brightness.rs` (006), `backend/mod.rs` (009), `backend/desktop.rs` (010), `backend/drm.rs` (011), `renderer/{mod,shaders,textures,empty_state,font,status_overlay}.rs` (009), `app.rs` (013) |
+
+`lib.rs` files declare **all** modules (`pub mod ...;`, backend modules behind `#[cfg(feature = ...)]`). No later issue edits `lib.rs`.
 
 ### Core Types (`crates/moldura-core/src/types.rs`)
-- `PhotoId(String)` — validated 12-char lowercase alphanumeric/hex identifier; filename stem is `<YYYYMMDDTHHMMSSZ>_<id>`.
+- `PhotoId(String)`: validated 12-char lowercase hex identifier. It is **derived from content**: the first 12 hex chars of the SHA-256 of the *original uploaded bytes*. Re-uploading the same file gives the same ID, which enables dedup.
 - `PhotoMeta`:
   - `id: PhotoId`
   - `filename: String` (`<YYYYMMDDTHHMMSSZ>_<id>.jpg`)
-  - `taken_at: DateTime<Utc>` (or ISO-8601 UTC string + sortable timestamp)
-  - `width: u32`
-  - `height: u32`
-- `DisplayInfo`:
-  - `width: u32`
-  - `height: u32`
-  - `rotation_deg: u16` (0, 90, 180, 270)
-- `SortOrder` enum: `NewestFirst` (`desc`), `OldestFirst` (`asc`), `Shuffle`.
-- `NightDimSchedule`:
-  - `enabled: bool`
-  - `start_hhmm: String` (e.g. `"22:00"`)
-  - `end_hhmm: String` (e.g. `"07:00"`)
-  - `brightness_pct: u8` (0..=100)
+  - `taken_at: DateTime<Utc>`
+  - `width: u32`, `height: u32` (read from the stored JPEG's SOF header, not the filename. See `002`.)
+- `DisplayInfo`: `width: u32`, `height: u32`, `rotation_deg: u16` (0, 90, 180, 270).
+- `SortOrder` enum: `NewestFirst` (`desc`), `OldestFirst` (`asc`), `Shuffle`. **Storage only sorts asc/desc.** `Shuffle` is implemented purely in `moldura-display` (`005`). The REST API only accepts `order=asc|desc`.
+- `NightDimSchedule`: `enabled: bool`, `start_hhmm: String` (`"22:00"`), `end_hhmm: String` (`"07:00"`), `brightness_pct: u8` (`0..=100`; `0` = screen off via DPMS, see `006`/`011`).
 - `AppConfig`:
-  - `slideshow_interval_secs: u64` (default `10`, clamped e.g. `3..=3600`)
+  - `slideshow_interval_secs: u64` (default `10`, clamped `3..=3600`)
   - `sort_order: SortOrder` (default `NewestFirst`)
-  - `brightness_pct: u8` (default `100`, `5..=100`)
+  - `brightness_pct: u8` (default `100`, clamped `5..=100`)
   - `night_dim: NightDimSchedule` (default disabled, `22:00`–`07:00`, `15%`)
+  - `timezone: String`: IANA zone name (default `"UTC"`). The web UI pre-fills it from the browser. Night dimming and EXIF time interpretation depend on it.
+
+### Status Types (`crates/moldura-core/src/status.rs`)
+Written by OS scripts into `MOLDURA_RUN_DIR` and read by `moldura-display` (status overlay) and `moldura-web` (`/api/status`):
+- `NetworkStatus` (`<run>/network.json`): `{ state: "unconfigured" | "connecting" | "connected" | "failed" | "setup_ap", interface: Option<String>, ssid: Option<String>, ip: Option<String>, hostname: String }`
+- `DataStatus` (`<run>/data-status`, one word): `ok` | `readonly` | `failed`.
+- Both have tolerant parsers: a missing or corrupt file reads as `unknown` (and is never a panic).
+
+### Config Semantics (`crates/moldura-core/src/config.rs`)
+- `AppConfig::validate(self) -> Result<AppConfig, ConfigError>`:
+  - **Clamps** out-of-range numeric values silently.
+  - **Rejects** (`ConfigError`, which maps to HTTP `400`) malformed `HH:MM` strings, unknown `timezone` names, and wrong JSON types.
+- `AppConfig::local_now(&self, now_utc: DateTime<Utc>) -> NaiveDateTime`: resolves `timezone` via `chrono-tz` (embedded tz database, so no tzdata is needed in the rootfs).
 
 ### Paths (`crates/moldura-core/src/paths.rs`)
-`MolduraPaths::from_env()` reading:
-- `MOLDURA_DATA_DIR` (default `/data`)
-- `MOLDURA_RUN_DIR` (default `/run/moldura`)
-Providing helpers:
-- `photos_dir()` -> `<data>/photos`
-- `thumbs_dir()` -> `<data>/thumbs`
-- `tmp_dir()` -> `<data>/.tmp`
-- `config_file()` -> `<data>/config.json`
-- `display_run_file()` -> `<run>/display.json`
-- `display_data_file()` -> `<data>/display.json`
-- `time_synced_marker()` -> `<run>/time-synced`
+`MolduraPaths::from_env()` reads `MOLDURA_DATA_DIR` (default `/data`) and `MOLDURA_RUN_DIR` (default `/run/moldura`). It provides:
+- `photos_dir()`, `thumbs_dir()`, `tmp_dir()` (`<data>/.tmp`), `config_file()`
+- `display_run_file()` (`<run>/display.json`), `display_data_file()` (`<data>/display.json`)
+- `time_synced_marker()` (`<run>/time-synced`), `network_status_file()` (`<run>/network.json`), `data_status_file()` (`<run>/data-status`), `display_heartbeat_file()` (`<run>/display.heartbeat`)
+- `writer_lock_file()` (`<data>/.writer.lock`, see `002`)
 - `photo_path(filename)` / `thumb_path(filename)`
 
 ---
 
 ## Requirements
 
-1. Create root `Cargo.toml` with `resolver = "2"` and workspace members `crates/moldura-core`, `crates/moldura-web`, `crates/moldura-display`.
-2. Define `[workspace.dependencies]` for shared crates (`serde`, `serde_json`, `chrono`, `thiserror`, `tracing`, `tokio`, etc.).
-3. Implement `types.rs`, `config.rs` (with `Default`, `Serialize`, `Deserialize`, validation/clamping), `paths.rs`, and `error.rs` in `moldura-core`.
-4. Add helper functions for formatting and parsing `<YYYYMMDDTHHMMSSZ>_<id>.jpg` filenames so `002`, `003`, and `012` share one canonical implementation.
-5. Provide minimal compiling `main.rs` skeletons for `moldura-web` and `moldura-display` (with `desktop-backend` and `drm-backend` features declared in `crates/moldura-display/Cargo.toml`).
-6. Update `.gitignore` to ignore `target/` and `test-artifacts/` (so screenshots, recordings, and temporary VM images are never committed).
+1. Root `Cargo.toml`: `resolver = "2"`; members `crates/moldura-core`, `crates/moldura-web`, `crates/moldura-display`, `crates/moldura-e2e`; `[workspace.package] rust-version = "<MSRV>"`.
+2. **Declare all anticipated dependencies up front** in `[workspace.dependencies]` and in each crate's `Cargo.toml` (feature-gated where relevant). This avoids parallel edits to `Cargo.toml`. Anticipated dependencies:
+   - Core: `serde`, `serde_json`, `chrono`, `chrono-tz`, `thiserror`, `anyhow`, `tracing`, `tracing-subscriber`, `notify`, `sha2`, `rustix` (statvfs/flock).
+   - Web: `tokio`, `axum`, `tower`, `tower-http`, `rust-embed`, `mdns-sd`, `image`, `fast_image_resize`, `kamadak-exif`, `jpeg-decoder`/`zune-jpeg`, `moxcms` or `qcms`, `async_zip` or `zip`.
+   - Display: `glow`, `lru`, `zune-jpeg`, `rand`; `winit`/`glutin`/`glutin-winit`/`raw-window-handle` (desktop); `drm`/`gbm`/`khronos-egl`/`evdev` (drm).
+   - Dev: `tempfile`.
+3. **`rust-toolchain.toml` pins a channel no newer than the `host-rust` version shipped by the pinned Buildroot release (`018`).** Set `rust-version` (MSRV) to match, so dependency upgrades that need a newer compiler fail in CI instead of in the Buildroot build.
+4. Implement `types.rs`, `config.rs`, `status.rs`, `paths.rs`, and `error.rs` with `Default`, `Serialize`, and `Deserialize`, plus validation.
+5. Add the canonical helpers for formatting and parsing `<YYYYMMDDTHHMMSSZ>_<id>.jpg`, and `PhotoId::from_content(&[u8])`.
+6. Create all module stubs (see table) and thin `main.rs` wrappers.
+7. Update `.gitignore` to include `target/` and `test-artifacts/`.
 
 ---
 
 ## Implementation Notes & Pitfalls
 
-- Keep `moldura-core` free of GUI/EGL/Axum dependencies so both binaries compile quickly and `moldura-core` stays lean.
-- Validate `PhotoId` strictly (no `/`, `..`, or whitespace) to prevent path traversal when `moldura-web` serves `/photos/:id` or deletes `:id`.
-- Ensure `AppConfig::validate()` clamps out-of-range values gracefully and validates `HH:MM` strings.
+- Keep `moldura-core` free of GUI, EGL, and Axum dependencies.
+- Validate `PhotoId` strictly (exactly 12 `[0-9a-f]`) to prevent path traversal.
+- The `drm-backend` dependencies (`gbm`) link against `libgbm`/`libdrm`. `cargo check`/`clippy` work without them, but building or testing `drm-backend` needs the dev packages. Document this in the crate README section of `018`.
 
 ---
 
 ## Acceptance Criteria
 
-- [ ] `cargo check --workspace` succeeds cleanly.
-- [ ] `cargo test -p moldura-core` passes unit tests for config defaults/validation, path resolution, and photo filename parsing/formatting.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes with zero warnings.
-- [ ] `cargo fmt --check` passes.
+- [ ] `cargo check --workspace` succeeds; `cargo check -p moldura-display --no-default-features` and `--no-default-features --features drm-backend` succeed.
+- [ ] `cargo test -p moldura-core` passes unit tests for config defaults, clamping vs rejection, timezone resolution, path resolution, `PhotoId::from_content`, and filename parsing/formatting.
+- [ ] Every module listed above exists as a compiling stub declared in its crate's `lib.rs`.
+- [ ] `rust-toolchain.toml` and `Cargo.lock` are committed.
+- [ ] `cargo clippy --workspace --all-targets -- -D warnings` and `cargo fmt --check` pass.
 
 ---
 
@@ -106,5 +126,7 @@ Providing helpers:
 ```bash
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p moldura-display --no-default-features --all-targets -- -D warnings
+cargo clippy -p moldura-display --no-default-features --features drm-backend -- -D warnings
 cargo test -p moldura-core
 ```
