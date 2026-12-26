@@ -1,0 +1,83 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+REPO_ROOT="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [rpi4|qemu]
+
+Build a Moldura OS image using Buildroot.
+  rpi4   Build Raspberry Pi 4 SD card image (default)
+  qemu   Build QEMU aarch64 test image
+
+Environment variables:
+  BR2_DL_DIR       Buildroot download cache directory
+  BR2_CCACHE_DIR   Buildroot ccache directory
+  JOBS             Parallel make jobs (optional)
+EOF
+}
+
+BOARD="${1:-rpi4}"
+case "$BOARD" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    rpi4)
+        DEFCONFIG="moldura_rpi4_defconfig"
+        ;;
+    qemu)
+        DEFCONFIG="moldura_qemu_aarch64_defconfig"
+        ;;
+    *)
+        echo "error: unknown board '$BOARD' (expected 'rpi4' or 'qemu')" >&2
+        usage >&2
+        exit 1
+        ;;
+esac
+
+if [ ! -f "$REPO_ROOT/buildroot/configs/$DEFCONFIG" ]; then
+    echo "error: missing defconfig buildroot/configs/$DEFCONFIG" >&2
+    exit 1
+fi
+
+"$SCRIPT_DIR/fetch-buildroot.sh"
+
+OUT_DIR="$REPO_ROOT/output/$BOARD"
+mkdir -p "$OUT_DIR"
+
+if [ -n "${BR2_DL_DIR:-}" ]; then
+    mkdir -p "$BR2_DL_DIR"
+    export BR2_DL_DIR
+fi
+
+if [ -n "${BR2_CCACHE_DIR:-}" ]; then
+    mkdir -p "$BR2_CCACHE_DIR"
+    export BR2_CCACHE_DIR
+fi
+
+MAKE_FLAGS=""
+if [ -n "${JOBS:-}" ]; then
+    MAKE_FLAGS="-j$JOBS"
+fi
+
+echo "Configuring $DEFCONFIG in $OUT_DIR ..."
+make -C "$REPO_ROOT/buildroot-src" \
+    O="$OUT_DIR" \
+    BR2_EXTERNAL="$REPO_ROOT/buildroot" \
+    "$DEFCONFIG"
+
+echo "Building $BOARD image (this may take a while on a clean cache) ..."
+# shellcheck disable=SC2086
+make -C "$REPO_ROOT/buildroot-src" \
+    O="$OUT_DIR" \
+    BR2_EXTERNAL="$REPO_ROOT/buildroot" \
+    $MAKE_FLAGS
+
+echo ""
+echo "Build complete. Output images in $OUT_DIR/images/:"
+if [ -d "$OUT_DIR/images" ]; then
+    find "$OUT_DIR/images" -maxdepth 2 -type f | LC_ALL=C sort | sed 's/^/  /'
+fi
