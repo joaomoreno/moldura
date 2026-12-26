@@ -322,6 +322,7 @@ struct DisplayRuntime {
     known_photo_ids: HashSet<PhotoId>,
     time_synced: bool,
     screen_on: bool,
+    touch_active: bool,
     software_dim_alpha: f32,
     needs_render: bool,
     brightness_dirty: bool,
@@ -365,6 +366,7 @@ impl DisplayRuntime {
             known_photo_ids,
             time_synced,
             screen_on: true,
+            touch_active: false,
             software_dim_alpha: 0.0,
             needs_render: true,
             brightness_dirty: true,
@@ -539,7 +541,7 @@ impl DisplayRuntime {
     }
 
     fn next_sleep_duration(&self, now: Instant, pending_uploads: bool) -> Duration {
-        if self.screen_on && (self.state.is_animating() || pending_uploads) {
+        if self.screen_on && (self.touch_active || self.state.is_animating() || pending_uploads) {
             return Duration::ZERO;
         }
         let next_brightness = self
@@ -856,6 +858,10 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
                     runtime.needs_render = true;
                 }
                 BackendEvent::Touch(touch) => {
+                    runtime.touch_active = matches!(
+                        touch.phase,
+                        crate::input::TouchPhase::Down | crate::input::TouchPhase::Move
+                    );
                     runtime.sync_gesture_mode();
                     let gestures = runtime.gesture.handle_event(touch);
                     for g in gestures {
@@ -885,7 +891,7 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
 
         runtime.maybe_touch_heartbeat(now);
 
-        let pending_uploads = renderer
+        let mut pending_uploads = renderer
             .as_ref()
             .is_some_and(|r| r.has_pending_texture_uploads());
         let animating = runtime.state.is_animating();
@@ -906,6 +912,7 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
                         warn!(error = %err, "swap_buffers failed");
                     }
                     let swap_ms = swap_start.elapsed().as_secs_f32() * 1000.0;
+                    pending_uploads = r.has_pending_texture_uploads();
                     if let Some(rec) = perf.as_mut() {
                         let total_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
                         rec.record(
@@ -914,7 +921,7 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
                             render_ms,
                             swap_ms,
                             total_ms,
-                            r.has_pending_texture_uploads(),
+                            pending_uploads,
                         );
                     }
                 }

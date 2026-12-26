@@ -459,9 +459,12 @@ impl AppState {
             return false;
         }
         match self.mode {
-            UiMode::Slideshow => self.crossfade.is_some() || self.swipe_anim.is_some(),
+            UiMode::Slideshow => {
+                self.crossfade.is_some() || self.swipe_anim.is_some() || self.is_dragging
+            }
             UiMode::Gallery => {
-                self.scroll_velocity_y != 0.0
+                self.is_scrolling
+                    || self.scroll_velocity_y != 0.0
                     || self.scroll_y < 0.0
                     || self.scroll_y > self.gallery_layout.max_scroll_y
             }
@@ -1057,5 +1060,25 @@ mod tests {
             assert!(scroll_y <= max_y + max_over + 0.01);
             assert!(!visible.is_empty());
         }
+    }
+
+    #[test]
+    fn active_drag_and_scroll_report_is_animating() {
+        let mut state = AppState::new(test_display(), test_config());
+        state.set_photos(make_photos(10));
+
+        assert!(!state.is_animating());
+        state.on_swipe_update(-12.0);
+        assert!(state.is_animating());
+        state.on_swipe_end(0.0, 0.0);
+        assert!(!state.is_animating());
+
+        state.on_tap(100.0, 100.0);
+        assert_eq!(state.mode(), UiMode::Gallery);
+        assert!(!state.is_animating());
+        state.on_scroll_update(-20.0);
+        assert!(state.is_animating());
+        state.on_scroll_end(0.0);
+        assert!(!state.is_animating());
     }
 }
