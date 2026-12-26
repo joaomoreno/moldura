@@ -46,6 +46,7 @@ Make "keep `main` green" (AGENTS.md) enforceable and builds reproducible. The pi
    - `visual` (once `016` lands): `xvfb`, Mesa `llvmpipe`, Playwright → `scripts/test-visual.sh`. Upload `test-artifacts/` as a workflow artifact (never commit it).
    - Cache `~/.cargo` and `target/` (e.g. `Swatinem/rust-cache`).
 6. **`.github/workflows/image.yml`** (nightly + manual `workflow_dispatch`): build the `rpi4` and `qemu` images with cached `dl/`, run `scripts/test-qemu.sh` (`017`), and upload `sdcard.img.xz` and the update bundle (`019`, signed with a CI secret). Too slow for every PR.
+   - **On a version tag (`v*`)**, publish a GitHub Release with `sdcard.img.xz`, `moldura-<version>-rpi4.mup`, and the signed `rpi4/latest.json` + `latest.json.sig`. The release download URLs are the default OTA feed that frames poll over Wi-Fi (`019`). Use a stable URL, e.g. `https://github.com/<org>/moldura/releases/latest/download/`.
 7. **`README.md`:** what Moldura is, hardware list, a quick start (`scripts/dev.sh`), build/flash pointers (`docs/flashing-and-setup.md`), repo layout, links to `issues/README.md` and `AGENTS.md`, and the dev system packages (`libgbm-dev`, etc.) needed for `drm-backend`.
 
 ---

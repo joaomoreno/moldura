@@ -47,7 +47,7 @@ Also document how to build, flash, and configure the SD card.
    - `Config.in`: `BR2_PACKAGE_MOLDURA`, depending on `BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS`, `mesa3d` (EGL + GLES), and `libdrm`.
    - `moldura.mk` uses Buildroot's **`cargo-package` infrastructure** (`$(eval $(cargo-package))`) with `MOLDURA_SITE = $(BR2_EXTERNAL_MOLDURA_PATH)/..` and `MOLDURA_SITE_METHOD = local`. Dependencies are **vendored** (Buildroot's cargo download post-process), so the build works offline and is reproducible from `Cargo.lock`.
    - The workspace builds two binaries with different features. Override `MOLDURA_BUILD_CMDS` to run `cargo build --release --locked -p moldura-display --no-default-features --features drm-backend` and `-p moldura-web`, then install both stripped binaries into `$(TARGET_DIR)/usr/bin/`.
-   - Embed the image version (`git describe`) via an env var at build time. `/api/status.version` and `019` use it.
+   - Embed the image version (`git describe`), the board name, and the default OTA feed URL (`MOLDURA_DEFAULT_UPDATE_URL`) via env vars at build time. `/api/status.version` and `019` use them.
    - Buildroot's `host-rust` version must satisfy the workspace MSRV (`001`/`018`). Add a `make` check that fails early with a clear message if it doesn't.
 2. **Init scripts (POSIX `sh`, BusyBox):**
    - Common supervisor loop: restart on exit with exponential backoff capped at 10 s, and log to `/tmp/<name>.log` (tmpfs, truncated when > 1 MB).
@@ -58,7 +58,7 @@ Also document how to build, flash, and configure the SD card.
      - **Liveness watchdog:** if `/run/moldura/display.heartbeat` (`013`) is older than 30 s, `kill -9` the display so the loop respawns it. This catches GPU or driver hangs that never exit.
      - If non-root DRM master fails on hardware (see `011`), run the display as root as a documented fallback. **Never** do this for `moldura-web`.
    - **`S40moldura-network-web`:**
-     - Exports the dirs, `MOLDURA_HTTP_PORT=80`, `MOLDURA_HOSTNAME`, and `MOLDURA_ADMIN_PIN` (if set) from `moldura.conf`.
+     - Exports the dirs, `MOLDURA_HTTP_PORT=80`, `MOLDURA_HOSTNAME`, `MOLDURA_ADMIN_PIN`, and `MOLDURA_UPDATE_URL` (if set) from `moldura.conf`.
      - Runs `chpst -u moldura-web:moldura nice -n 10 moldura-web`. Sets `oom_score_adj = 500` so it is killed before the display.
 3. **Documentation (`docs/flashing-and-setup.md`):**
    - Prerequisites, then `make -C buildroot-src O=output BR2_EXTERNAL=... moldura_rpi4_defconfig && make` (or `scripts/build-image.sh` from `018`).

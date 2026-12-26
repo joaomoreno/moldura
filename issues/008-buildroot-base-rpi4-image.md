@@ -47,6 +47,7 @@ Create a `BR2_EXTERNAL` Buildroot configuration for Raspberry Pi 4 (`aarch64`) t
 - `HOSTNAME=` (default `moldura`, used for the kernel hostname and mDNS `<hostname>.local`; must be unique per frame on a LAN)
 - `ROTATION=` (`0|90|180|270`, exported as `MOLDURA_ROTATION`)
 - `ADMIN_PIN=` (optional, exported to `moldura-web` as `MOLDURA_ADMIN_PIN`, see `021`)
+- `UPDATE_URL=` (optional override of the OTA update feed, exported as `MOLDURA_UPDATE_URL`, see `019`)
 - The parser lives in `/usr/lib/moldura/conf.sh` (owned here), which `014`/`020` use.
 
 ### Run-Dir Status Contract (written by OS scripts here, read by `002`)

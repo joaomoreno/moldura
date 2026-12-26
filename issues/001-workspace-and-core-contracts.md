@@ -43,7 +43,7 @@ Each stub holds the public type and function signatures from the owning issue's 
 | Crate | Module files (owner issue) |
 | --- | --- |
 | `moldura-core` | `storage.rs` (002), `watcher.rs` (002), `index.rs` (002) |
-| `moldura-web` | `processor.rs` (003), `server.rs`/`routes.rs`/`mdns.rs` (012), `auth.rs`/`export.rs` (021), `update.rs` (019), `setup.rs` (020) |
+| `moldura-web` | `processor.rs` (003), `server.rs`/`routes.rs`/`mdns.rs` (012), `auth.rs`/`export.rs` (021), `update.rs`/`update_client.rs` (019), `setup.rs` (020) |
 | `moldura-display` | `input.rs`/`gesture.rs` (004), `state.rs`/`layout.rs`/`shuffle.rs` (005), `brightness.rs` (006), `backend/mod.rs` (009), `backend/desktop.rs` (010), `backend/drm.rs` (011), `renderer/{mod,shaders,textures,empty_state,font,status_overlay}.rs` (009), `app.rs` (013) |
 
 `lib.rs` files declare **all** modules (`pub mod ...;`, backend modules behind `#[cfg(feature = ...)]`). No later issue edits `lib.rs`.
@@ -64,6 +64,7 @@ Each stub holds the public type and function signatures from the owning issue's 
   - `brightness_pct: u8` (default `100`, clamped `5..=100`)
   - `night_dim: NightDimSchedule` (default disabled, `22:00`–`07:00`, `15%`)
   - `timezone: String`: IANA zone name (default `"UTC"`). The web UI pre-fills it from the browser. Night dimming and EXIF time interpretation depend on it.
+  - `updates: UpdateSettings { auto_check: bool /* default true */, auto_install: bool /* default false */ }`: over-the-air updates over Wi-Fi/Ethernet (`019`).
 
 ### Status Types (`crates/moldura-core/src/status.rs`)
 Written by OS scripts into `MOLDURA_RUN_DIR` and read by `moldura-display` (status overlay) and `moldura-web` (`/api/status`):
@@ -93,7 +94,7 @@ Written by OS scripts into `MOLDURA_RUN_DIR` and read by `moldura-display` (stat
 1. Root `Cargo.toml`: `resolver = "2"`; members `crates/moldura-core`, `crates/moldura-web`, `crates/moldura-display`, `crates/moldura-e2e`; `[workspace.package] rust-version = "<MSRV>"`.
 2. **Declare all anticipated dependencies up front** in `[workspace.dependencies]` and in each crate's `Cargo.toml` (feature-gated where relevant). This avoids parallel edits to `Cargo.toml`. Anticipated dependencies:
    - Core: `serde`, `serde_json`, `chrono`, `chrono-tz`, `thiserror`, `anyhow`, `tracing`, `tracing-subscriber`, `notify`, `sha2`, `rustix` (statvfs/flock).
-   - Web: `tokio`, `axum`, `tower`, `tower-http`, `rust-embed`, `mdns-sd`, `image`, `fast_image_resize`, `kamadak-exif`, `jpeg-decoder`/`zune-jpeg`, `moxcms` or `qcms`, `async_zip` or `zip`, `hmac`, `ed25519-dalek`, `tar`.
+   - Web: `tokio`, `axum`, `tower`, `tower-http`, `rust-embed`, `mdns-sd`, `image`, `fast_image_resize`, `kamadak-exif`, `jpeg-decoder`/`zune-jpeg`, `moxcms` or `qcms`, `async_zip` or `zip`, `hmac`, `ed25519-dalek`, `tar`, `reqwest` (`rustls-tls`, no default features), `webpki-roots`.
    - Display: `glow`, `lru`, `zune-jpeg`, `rand`, `qrcodegen`; `winit`/`glutin`/`glutin-winit`/`raw-window-handle` (desktop); `drm`/`gbm`/`khronos-egl`/`evdev` (drm).
    - Dev: `tempfile`.
 3. **`rust-toolchain.toml` pins a channel no newer than the `host-rust` version shipped by the pinned Buildroot release (`018`).** Set `rust-version` (MSRV) to match, so dependency upgrades that need a newer compiler fail in CI instead of in the Buildroot build.

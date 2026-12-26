@@ -9,7 +9,7 @@
 | Decision | Choice |
 | --- | --- |
 | **OS & Fast Boot** | Custom Buildroot Linux (`BR2_EXTERNAL`, pinned LTS release), read-only SquashFS rootfs, `tmpfs` for `/tmp`, `/run`, `/var`, and a separate writable ext4 `/data`. Target: firmware stage (~1.5–2 s) **+ ≤ 2 s kernel-to-first-photo**. `moldura-display` starts as soon as `/data` is mounted. Network (Ethernet + Wi-Fi), NTP, and `moldura-web` (`nice -n 10`) start asynchronously. |
-| **Partition Layout (frozen at first release)** | 6-partition GPT: `MOLDURA_CFG` (user-editable FAT: `autoboot.txt`, `wifi.conf`, `moldura.conf`), `BOOT_A`/`BOOT_B`, `ROOTFS_A`/`ROOTFS_B`, `MOLDURA_DATA`. The A/B slots enable safe OTA updates through RPi `tryboot` without reflashing, which would erase photos. See [008](008-buildroot-base-rpi4-image.md) and [019](019-ota-updates-ab-tryboot.md). |
+| **Partition Layout (frozen at first release)** | 6-partition GPT: `MOLDURA_CFG` (user-editable FAT: `autoboot.txt`, `wifi.conf`, `moldura.conf`), `BOOT_A`/`BOOT_B`, `ROOTFS_A`/`ROOTFS_B`, `MOLDURA_DATA`. The A/B slots enable safe **OTA updates over Wi-Fi/Ethernet** through RPi `tryboot` (signed bundles, resumable download, automatic rollback) without reflashing, which would erase photos. See [008](008-buildroot-base-rpi4-image.md) and [019](019-ota-updates-ab-tryboot.md). |
 | **Power-Loss Safety** | Safe to cut power at any instant. Read-only OS, filesystem-only photo storage (no database), and atomic writes (`tmp` → `fsync` → `rename` → `fsync` parent dir). Two-phase thumb-then-photo commit. **Single writer** (`moldura-web` holds a `flock`). An `e2fsck` policy that never auto-formats. Online, re-runnable first-boot grow. Startup cleanup of `.tmp/` and orphan thumbs. |
 | **Reliability** | Hardware watchdog (`bcm2835_wdt`) and `panic=5`. Display liveness heartbeat with supervisor respawn. OOM priorities that protect the display. Disk-headroom checks. Waits for a display and handles hotplug instead of crash-looping. An on-screen status overlay for network and storage errors. |
 | **Process Split & Privileges** | Two Rust binaries in one Cargo workspace (lib + bin crates), sharing `moldura-core`. `moldura-display`: DRM/KMS + GLES + `evdev`, plus a desktop `winit`/`glutin` dev mode. `moldura-web`: Axum + SIMD image processor + embedded web UI + `mdns-sd`. **Both run as unprivileged users**, and `moldura-web` binds port 80 via `ip_unprivileged_port_start`. |
@@ -32,11 +32,11 @@ Inside `MOLDURA_DATA_DIR`. **Single writer: `moldura-web`**, except `display.jso
 - `thumbs/<YYYYMMDDTHHMMSSZ>_<id>.jpg`: baseline JPEG (q80), `320×320` center-crop.
 - `.tmp/`: staging on the same filesystem (atomic `rename`). Only `moldura-web` writes here or cleans it.
 - `.writer.lock`: `flock` held by `moldura-web` for its lifetime.
-- `config.json`: `AppConfig` (`slideshow_interval_secs`, `sort_order`, `brightness_pct`, `night_dim { enabled, start_hhmm, end_hhmm, brightness_pct }`, `timezone`). Every field is `serde(default)` and unknown fields are ignored, so old and new versions stay compatible.
+- `config.json`: `AppConfig` (`slideshow_interval_secs`, `sort_order`, `brightness_pct`, `night_dim { enabled, start_hhmm, end_hhmm, brightness_pct }`, `timezone`, `updates { auto_check, auto_install }`). Every field is `serde(default)` and unknown fields are ignored, so old and new versions stay compatible.
 - `display.json`: persistent mirror of the run-dir file. Written only when it changes, staged as `.display.json.tmp` in the same dir.
 - `wifi.conf`: Wi-Fi credentials from the web setup flow (`020`). `/boot/wifi.conf` overrides it.
 - `.session-key`: HMAC key for PIN sessions (`021`).
-- `update/`: OTA spool and status (`019`).
+- `update/`: OTA spool (`downloaded/`, `pending/`) and `status.json` (`019`). In-progress downloads resume from `.tmp/update-<version>.mup.part`.
 
 Inside `MOLDURA_RUN_DIR` (tmpfs):
 - `display.json`: `{ "width": u32, "height": u32, "rotation_deg": u16 }`, written by `moldura-display`.
@@ -48,7 +48,7 @@ Inside `MOLDURA_RUN_DIR` (tmpfs):
 
 ### 2. Boot Config (`/boot` = `MOLDURA_CFG` FAT partition, mounted read-only)
 - `wifi.conf`: `SSID=`, `PSK=`, `COUNTRY=` (CRLF and BOM tolerated).
-- `moldura.conf`: whitelisted `KEY=VALUE` lines, parsed and never sourced: `HOSTNAME` (default `moldura`), `ROTATION` (`0|90|180|270`), `ADMIN_PIN` (optional).
+- `moldura.conf`: whitelisted `KEY=VALUE` lines, parsed and never sourced: `HOSTNAME` (default `moldura`), `ROTATION` (`0|90|180|270`), `ADMIN_PIN` (optional), `UPDATE_URL` (optional OTA feed override).
 - `FORMAT_DATA`: opt-in marker that reformats `/data` **only** if it is unrecoverable (`data-status = failed`).
 
 ### 3. Photo Filename, ID & Sorting
@@ -67,7 +67,7 @@ Inside `MOLDURA_RUN_DIR` (tmpfs):
 - `GET /api/session` → `{ pin_required, authenticated }`. `POST /api/session { pin }` → `204` + cookie / `401` / `429`. `DELETE /api/session` (`021`).
 - `GET /api/export.zip`: streamed store-only ZIP of all photos (`021`).
 - `GET /api/wifi`, `GET /api/wifi/scan`, `PUT /api/wifi { ssid, psk, country }` (`020`).
-- `GET /api/update`, `POST /api/update` (signed bundle) (`019`).
+- `GET /api/update` (state, available version, progress), `POST /api/update/check`, `POST /api/update/install`, `POST /api/update` (manual signed-bundle upload) (`019`). The frame polls `<UPDATE_URL>/<board>/latest.json` (ed25519-signed) over HTTPS once time is synced.
 - With `ADMIN_PIN` set, everything except static assets and `/api/session` requires a session (`401` otherwise). Always: a foreign `Host` → `421`; a cross-origin state-changing request → `403`.
 
 ---
@@ -100,7 +100,7 @@ flowchart TD
     I021["021: Web Security & Export"]
 
     I017["017: QEMU aarch64 Full-OS Tests"]
-    I019["019: OTA Updates (tryboot A/B)"]
+    I019["019: OTA Updates over Wi-Fi (tryboot A/B)"]
 
     I001 --> I002
     I001 --> I003
@@ -178,7 +178,7 @@ flowchart TD
 | 020 | [Wi-Fi Onboarding Hotspot](020-wifi-onboarding-setup-hotspot.md) | 3 | OS + Web | 008, 012 | — | `rootfs_overlay/usr/libexec/moldura/ap-fallback`, `rootfs_overlay/etc/moldura/ap/`, `crates/moldura-web/src/setup.rs` |
 | 021 | [Web Security & Export](021-web-security-and-export.md) | 3 | Web | 012 | — | `crates/moldura-web/src/{auth,export}.rs`, `fuzz/`, `docs/security.md` |
 | 017 | [QEMU aarch64 Full-OS Tests](017-qemu-aarch64-os-virtualization-tests.md) | 4 | Buildroot / QEMU | 014 | — | `buildroot/configs/moldura_qemu_aarch64_defconfig`, `buildroot/board/moldura-qemu-aarch64/`, `scripts/test-qemu.sh` |
-| 019 | [OTA Updates (tryboot A/B)](019-ota-updates-ab-tryboot.md) | 4 | OS + Web | 008, 012, 014, 018 | — | `crates/moldura-web/src/update.rs`, `moldura-update`, `init.d/{S30moldura-updater,S90moldura-commit}`, `scripts/make-update-bundle.sh`, `docs/updating.md` |
+| 019 | [OTA Updates over Wi-Fi (tryboot A/B)](019-ota-updates-ab-tryboot.md) | 4 | OS + Web | 008, 012, 014, 018 | — | `crates/moldura-web/src/{update,update_client}.rs`, `moldura-update`, `init.d/{S30moldura-updater,S90moldura-commit}`, `scripts/make-update-bundle.sh`, `docs/updating.md` |
 
 > [!NOTE]
 > **Shared append-only files:** `Cargo.toml`/`Cargo.lock` (dependency lines) and `buildroot/configs/moldura_rpi4_defconfig` (`014` adds `BR2_PACKAGE_MOLDURA=y`; `020` adds `hostapd`/`dnsmasq`). Every other path has exactly one owner. All agents must follow [../AGENTS.md](../AGENTS.md) for branching, **commit-and-push-often**, testing, and the quality-gate matrix.

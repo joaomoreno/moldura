@@ -32,7 +32,7 @@ Talks exclusively to the REST API in `issues/README.md`:
 - `GET`/`POST /api/session`: optional PIN (`021`)
 - `GET /api/export.zip` (`021`)
 - `GET /api/wifi`, `GET /api/wifi/scan`, `PUT /api/wifi` (`020`)
-- `GET /api/update`, `POST /api/update` (`019`)
+- `GET /api/update`, `POST /api/update/check`, `POST /api/update/install`, `POST /api/update` (manual upload) (`019`)
 
 Endpoints from later issues may return `404` until those issues land. **Feature-detect** them and hide the matching UI sections instead of showing errors.
 
@@ -54,7 +54,13 @@ Endpoints from later issues may return `404` until those issues land. **Feature-
 5. **PIN unlock (`021`):** if `GET /api/session` reports `pin_required && !authenticated`, show a PIN screen before anything else. Retry after any `401`.
 6. **Export (`021`):** a "Download all photos (.zip)" link, with a note that the frame stores display-sized copies, not the originals, and is **not a backup**.
 7. **Wi-Fi (`020`):** show the current network. Scan and pick an SSID, enter a password and country, then save. Explain that a `wifi.conf` on the SD card's boot partition overrides this setting.
-8. **Update (`019`):** show the current version. Upload an update bundle with progress, then show the status (verifying → installing → rebooting → done or rolled back).
+8. **Update (`019`), over Wi-Fi by default:**
+   - Show the current version and the last check time.
+   - **"Check for updates"** button. When an update is available, show its version, release notes, and size.
+   - Background download progress. **"Install now"** button with a warning that the frame will reboot (about 1 min).
+   - Show the status: checking → downloading → verifying → installing → rebooting → done, or rolled back with a reason.
+   - Toggles for `updates.auto_check` and `updates.auto_install` (installs at night).
+   - A collapsed "Manual update" option to upload a `.mup` file offline.
 
 ---
 
