@@ -1,0 +1,87 @@
+#!/bin/sh
+set -u
+
+DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
+RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
+PENDING_DIR="${DATA_DIR}/update/pending"
+FAILED_DIR="${DATA_DIR}/update/failed"
+UPDATER_BIN="/usr/sbin/moldura-update"
+PIDFILE="${RUN_DIR}/moldura-updater.pid"
+LOG_FILE="/tmp/moldura-updater.log"
+
+log_msg() {
+    printf '%s S30moldura-updater: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf 'boot')" "$1" >> "$LOG_FILE"
+}
+
+wait_for_data_ok() {
+    _status_file="${RUN_DIR}/data-status"
+    while :; do
+        if [ -r "$_status_file" ]; then
+            _st=$(cat "$_status_file" 2>/dev/null || true)
+            if [ "$_st" = "ok" ]; then
+                return 0
+            fi
+        fi
+        sleep 2
+    done
+}
+
+watch_loop() {
+    echo $$ > "$PIDFILE"
+    trap 'rm -f "$PIDFILE"; exit 0' INT TERM
+
+    wait_for_data_ok
+
+    while :; do
+        if [ -d "$PENDING_DIR" ]; then
+            for _bundle in "$PENDING_DIR"/*.mup; do
+                if [ ! -f "$_bundle" ]; then
+                    continue
+                fi
+                log_msg "installing pending bundle $_bundle"
+                if "$UPDATER_BIN" "$_bundle" >> "$LOG_FILE" 2>&1; then
+                    log_msg "moldura-update succeeded for $_bundle"
+                else
+                    log_msg "moldura-update failed for $_bundle"
+                    mkdir -p "$FAILED_DIR"
+                    mv -f "$_bundle" "$FAILED_DIR/" 2>/dev/null || rm -f "$_bundle"
+                fi
+            done
+        fi
+        sleep 5
+    done
+}
+
+case "${1:-start}" in
+    start)
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+            exit 0
+        fi
+        watch_loop &
+        ;;
+    stop)
+        if [ -f "$PIDFILE" ]; then
+            _pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+            if [ -n "$_pid" ]; then
+                kill "$_pid" 2>/dev/null || true
+            fi
+            rm -f "$PIDFILE"
+        fi
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    status)
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null; then
+            echo "moldura-updater running"
+        else
+            echo "moldura-updater stopped"
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
