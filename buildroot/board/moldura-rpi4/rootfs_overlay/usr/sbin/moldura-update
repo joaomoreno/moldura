@@ -1,0 +1,272 @@
+#!/bin/sh
+set -eu
+
+DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
+RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
+PUBKEY_PATH="${MOLDURA_UPDATE_PUBKEY:-/etc/moldura/update.pub}"
+BOARD="${MOLDURA_BOARD:-rpi4}"
+CURRENT_VERSION="${MOLDURA_VERSION:-}"
+if [ -z "$CURRENT_VERSION" ] && [ -r /etc/moldura-release ]; then
+    CURRENT_VERSION="$(tr -d '[:space:]' < /etc/moldura-release)"
+fi
+CURRENT_VERSION="${CURRENT_VERSION:-0.1.0}"
+
+UPDATE_DIR="${DATA_DIR}/update"
+STATUS_FILE="${UPDATE_DIR}/status.json"
+
+usage() {
+    cat <<'EOF'
+Usage: moldura-update [--verify-only] <bundle.mup>
+
+Verifies a signed .mup OTA bundle, writes boot.vfat and rootfs.squashfs to the
+inactive A/B slot with read-back sha256 verification, and triggers `reboot "0 tryboot"`.
+EOF
+}
+
+write_status() {
+    _state="$1"
+    _pct="$2"
+    _msg="$3"
+    _err="${4:-}"
+    mkdir -p "$UPDATE_DIR" "${DATA_DIR}/.tmp"
+    _tmp="${DATA_DIR}/.tmp/status.json.$$"
+    if [ -n "$_err" ]; then
+        printf '{\n  "state": "%s",\n  "progress_pct": %s,\n  "message": "%s",\n  "last_error": "%s"\n}\n' \
+            "$_state" "$_pct" "$_msg" "$_err" > "$_tmp"
+    else
+        printf '{\n  "state": "%s",\n  "progress_pct": %s,\n  "message": "%s"\n}\n' \
+            "$_state" "$_pct" "$_msg" > "$_tmp"
+    fi
+    sync "$_tmp" 2>/dev/null || true
+    mv -f "$_tmp" "$STATUS_FILE"
+    sync "$UPDATE_DIR" 2>/dev/null || true
+}
+
+hex_to_bin() {
+    _in="$1"
+    _out="$2"
+    _size="$(wc -c < "$_in" | tr -d '[:space:]')"
+    if [ "$_size" = "32" ] || [ "$_size" = "64" ]; then
+        cp "$_in" "$_out"
+        return 0
+    fi
+    _hex="$(tr -d '[:space:]' < "$_in")"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(sys.argv[1]))' "$_hex" > "$_out"
+    elif command -v xxd >/dev/null 2>&1; then
+        printf '%s' "$_hex" | xxd -r -p > "$_out"
+    else
+        # POSIX shell hex-to-byte fallback
+        printf '%s' "$_hex" | awk '
+        {
+            s = $0
+            for (i = 1; i <= length(s); i += 2) {
+                printf "%c", strtonum("0x" substr(s, i, 2))
+            }
+        }' > "$_out"
+    fi
+}
+
+verify_ed25519_sig() {
+    _manifest="$1"
+    _sig_file="$2"
+    _pub_file="$3"
+    _work="$4"
+
+    if [ ! -r "$_pub_file" ]; then
+        echo "error: public key not found: $_pub_file" >&2
+        return 1
+    fi
+
+    _pub_raw="${_work}/pub.raw"
+    _sig_raw="${_work}/sig.raw"
+    _pub_der="${_work}/pub.der"
+
+    hex_to_bin "$_pub_file" "$_pub_raw"
+    hex_to_bin "$_sig_file" "$_sig_raw"
+
+    # ASN.1 SubjectPublicKeyInfo header for Ed25519 (12 bytes) + 32-byte raw public key
+    printf '\060\052\060\005\006\003\053\145\160\003\041\000' > "$_pub_der"
+    cat "$_pub_raw" >> "$_pub_der"
+
+    if ! command -v openssl >/dev/null 2>&1; then
+        echo "error: openssl is required to verify Ed25519 signatures" >&2
+        return 1
+    fi
+
+    openssl pkeyutl -verify -pubin -keyform DER -inkey "$_pub_der" \
+        -rawin -in "$_manifest" -sigfile "$_sig_raw" >/dev/null 2>&1
+}
+
+json_str() {
+    _file="$1"
+    _key="$2"
+    sed -n "s/.*\"${_key}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$_file" | head -n 1
+}
+
+json_num() {
+    _file="$1"
+    _key="$2"
+    sed -n "s/.*\"${_key}\"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p" "$_file" | head -n 1
+}
+
+semver_lt() {
+    _a="${1#v}"
+    _b="${2#v}"
+    awk -v a="$_a" -v b="$_b" 'BEGIN {
+        split(a, pa, /[-.]/);
+        split(b, pb, /[-.]/);
+        for (i = 1; i <= 3; i++) {
+            va = pa[i] + 0;
+            vb = pb[i] + 0;
+            if (va < vb) exit 0;
+            if (va > vb) exit 1;
+        }
+        exit 1;
+    }'
+}
+
+detect_slot() {
+    if [ -n "${MOLDURA_CURRENT_SLOT:-}" ]; then
+        printf '%s\n' "$MOLDURA_CURRENT_SLOT"
+        return 0
+    fi
+    if [ -r /proc/cmdline ]; then
+        _cmd="$(cat /proc/cmdline)"
+        case "$_cmd" in
+            *000000000005*|*moldura.slot=B*)
+                printf 'B\n'
+                return 0
+                ;;
+        esac
+    fi
+    printf 'A\n'
+}
+
+write_and_verify_part() {
+    _img="$1"
+    _dev="$2"
+    _expected_sha="$3"
+    _expected_size="$4"
+
+    dd if="$_img" of="$_dev" bs=1M conv=fsync 2>/dev/null || dd if="$_img" of="$_dev" bs=1M
+    sync
+
+    _read_sha="$(head -c "$_expected_size" "$_dev" | sha256sum | awk '{print $1}')"
+    if [ "$_read_sha" != "$_expected_sha" ]; then
+        echo "error: read-back sha256 mismatch on $_dev (expected $_expected_sha, got $_read_sha)" >&2
+        return 1
+    fi
+}
+
+VERIFY_ONLY=0
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+    usage
+    exit 0
+fi
+if [ "${1:-}" = "--verify-only" ]; then
+    VERIFY_ONLY=1
+    shift
+fi
+
+BUNDLE="${1:-}"
+if [ -z "$BUNDLE" ] || [ ! -f "$BUNDLE" ]; then
+    echo "error: bundle file not found: $BUNDLE" >&2
+    usage >&2
+    exit 1
+fi
+
+WORK_DIR="$(mktemp -d /tmp/moldura-update.XXXXXX)"
+cleanup() {
+    rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT INT TERM
+
+if ! tar -xf "$BUNDLE" -C "$WORK_DIR" manifest.json manifest.sig 2>/dev/null; then
+    write_status "failed" 0 "Update verification failed" "bundle missing manifest or signature"
+    exit 1
+fi
+
+if ! verify_ed25519_sig "${WORK_DIR}/manifest.json" "${WORK_DIR}/manifest.sig" "$PUBKEY_PATH" "$WORK_DIR"; then
+    write_status "failed" 0 "Update signature invalid" "Ed25519 verification failed"
+    exit 1
+fi
+
+TARGET_VERSION="$(json_str "${WORK_DIR}/manifest.json" "version")"
+TARGET_BOARD="$(json_str "${WORK_DIR}/manifest.json" "board")"
+MIN_VERSION="$(json_str "${WORK_DIR}/manifest.json" "min_version")"
+BOOT_SHA="$(json_str "${WORK_DIR}/manifest.json" "boot_sha256")"
+BOOT_SIZE="$(json_num "${WORK_DIR}/manifest.json" "boot_size")"
+ROOTFS_SHA="$(json_str "${WORK_DIR}/manifest.json" "rootfs_sha256")"
+ROOTFS_SIZE="$(json_num "${WORK_DIR}/manifest.json" "rootfs_size")"
+
+if [ -z "$TARGET_VERSION" ] || [ -z "$TARGET_BOARD" ] || [ -z "$BOOT_SHA" ] || [ -z "$ROOTFS_SHA" ]; then
+    write_status "failed" 0 "Invalid update manifest" "missing required manifest fields"
+    exit 1
+fi
+
+if [ "$TARGET_BOARD" != "$BOARD" ]; then
+    write_status "failed" 0 "Wrong board" "bundle board $TARGET_BOARD != $BOARD"
+    exit 1
+fi
+
+if [ -n "$MIN_VERSION" ] && semver_lt "$CURRENT_VERSION" "$MIN_VERSION"; then
+    write_status "failed" 0 "Current version too old" "requires >= $MIN_VERSION"
+    exit 1
+fi
+
+tar -xf "$BUNDLE" -C "$WORK_DIR" boot.vfat rootfs.squashfs
+
+ACTUAL_BOOT_SIZE="$(wc -c < "${WORK_DIR}/boot.vfat" | tr -d '[:space:]')"
+ACTUAL_BOOT_SHA="$(sha256sum "${WORK_DIR}/boot.vfat" | awk '{print $1}')"
+if [ "$ACTUAL_BOOT_SIZE" != "$BOOT_SIZE" ] || [ "$ACTUAL_BOOT_SHA" != "$BOOT_SHA" ]; then
+    write_status "failed" 0 "Corrupt boot image" "boot.vfat checksum mismatch"
+    exit 1
+fi
+
+ACTUAL_ROOTFS_SIZE="$(wc -c < "${WORK_DIR}/rootfs.squashfs" | tr -d '[:space:]')"
+ACTUAL_ROOTFS_SHA="$(sha256sum "${WORK_DIR}/rootfs.squashfs" | awk '{print $1}')"
+if [ "$ACTUAL_ROOTFS_SIZE" != "$ROOTFS_SIZE" ] || [ "$ACTUAL_ROOTFS_SHA" != "$ROOTFS_SHA" ]; then
+    write_status "failed" 0 "Corrupt rootfs image" "rootfs.squashfs checksum mismatch"
+    exit 1
+fi
+
+if [ "$VERIFY_ONLY" = "1" ]; then
+    echo "Verified bundle v${TARGET_VERSION} (${TARGET_BOARD})"
+    exit 0
+fi
+
+ACTIVE_SLOT="$(detect_slot)"
+if [ "$ACTIVE_SLOT" = "A" ]; then
+    TARGET_SLOT="B"
+    TARGET_BOOT_DEV="${MOLDURA_BOOT_B_DEV:-/dev/mmcblk0p3}"
+    TARGET_ROOTFS_DEV="${MOLDURA_ROOTFS_B_DEV:-/dev/mmcblk0p5}"
+else
+    TARGET_SLOT="A"
+    TARGET_BOOT_DEV="${MOLDURA_BOOT_A_DEV:-/dev/mmcblk0p2}"
+    TARGET_ROOTFS_DEV="${MOLDURA_ROOTFS_A_DEV:-/dev/mmcblk0p4}"
+fi
+
+write_status "installing" 10 "Writing slot ${TARGET_SLOT}…"
+write_and_verify_part "${WORK_DIR}/boot.vfat" "$TARGET_BOOT_DEV" "$BOOT_SHA" "$BOOT_SIZE"
+
+write_status "installing" 55 "Writing rootfs to slot ${TARGET_SLOT}…"
+write_and_verify_part "${WORK_DIR}/rootfs.squashfs" "$TARGET_ROOTFS_DEV" "$ROOTFS_SHA" "$ROOTFS_SIZE"
+
+mkdir -p "$UPDATE_DIR"
+printf '%s\n' "$TARGET_VERSION" > "${UPDATE_DIR}/trial-version"
+printf '%s\n' "$TARGET_SLOT" > "${UPDATE_DIR}/trial-slot"
+
+if [ -r "${RUN_DIR}/network.json" ] && grep -q '"connected"' "${RUN_DIR}/network.json"; then
+    printf 'connected\n' > "${UPDATE_DIR}/pre-update-network"
+else
+    printf 'disconnected\n' > "${UPDATE_DIR}/pre-update-network"
+fi
+
+write_status "rebooting" 100 "Rebooting into slot ${TARGET_SLOT} (tryboot)…"
+rm -f "$BUNDLE"
+sync
+
+if [ "${MOLDURA_NO_REBOOT:-0}" != "1" ]; then
+    reboot "0 tryboot"
+fi

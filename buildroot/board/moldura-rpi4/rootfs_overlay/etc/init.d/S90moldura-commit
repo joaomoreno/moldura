@@ -1,0 +1,188 @@
+#!/bin/sh
+set -u
+
+DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
+RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
+UPDATE_DIR="${DATA_DIR}/update"
+STATUS_FILE="${UPDATE_DIR}/status.json"
+CFG_DEV="${MOLDURA_CFG_DEV:-/dev/mmcblk0p1}"
+CFG_MNT="${MOLDURA_CFG_MNT:-/tmp/moldura-cfg-commit}"
+API_STATUS_URL="${MOLDURA_API_STATUS_URL:-http://127.0.0.1/api/status}"
+LOG_FILE="/tmp/moldura-commit.log"
+
+log_msg() {
+    printf '%s S90moldura-commit: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf 'boot')" "$1" >> "$LOG_FILE"
+}
+
+write_status() {
+    _state="$1"
+    _pct="$2"
+    _msg="$3"
+    _err="${4:-}"
+    mkdir -p "$UPDATE_DIR" "${DATA_DIR}/.tmp"
+    _tmp="${DATA_DIR}/.tmp/status.json.$$"
+    if [ -n "$_err" ]; then
+        printf '{\n  "state": "%s",\n  "progress_pct": %s,\n  "message": "%s",\n  "last_error": "%s"\n}\n' \
+            "$_state" "$_pct" "$_msg" "$_err" > "$_tmp"
+    else
+        printf '{\n  "state": "%s",\n  "progress_pct": %s,\n  "message": "%s"\n}\n' \
+            "$_state" "$_pct" "$_msg" > "$_tmp"
+    fi
+    sync "$_tmp" 2>/dev/null || true
+    mv -f "$_tmp" "$STATUS_FILE"
+    sync "$UPDATE_DIR" 2>/dev/null || true
+}
+
+is_tryboot() {
+    if [ "${MOLDURA_TRYBOOT:-}" = "1" ]; then
+        return 0
+    fi
+    if [ -r /proc/device-tree/chosen/bootloader/tryboot ]; then
+        _hex="$(od -An -tx1 /proc/device-tree/chosen/bootloader/tryboot 2>/dev/null | tr -d '[:space:]')"
+        if [ "$_hex" = "00000001" ] || [ "$_hex" = "01000000" ]; then
+            return 0
+        fi
+    fi
+    if [ -r /proc/cmdline ] && grep -q 'tryboot' /proc/cmdline 2>/dev/null; then
+        return 0
+    fi
+    return 1
+}
+
+heartbeat_fresh() {
+    _hb="${RUN_DIR}/display.heartbeat"
+    [ -e "$_hb" ] || return 1
+    _now="$(date +%s)"
+    _mtime="$(stat -c %Y "$_hb" 2>/dev/null || echo 0)"
+    _age=$((_now - _mtime))
+    [ "$_age" -ge 0 ] && [ "$_age" -le 30 ]
+}
+
+api_status_ok() {
+    if command -v wget >/dev/null 2>&1; then
+        wget -q -T 3 -O /dev/null "$API_STATUS_URL" 2>/dev/null
+        return $?
+    elif command -v curl >/dev/null 2>&1; then
+        curl -fsS --max-time 3 "$API_STATUS_URL" >/dev/null 2>&1
+        return $?
+    fi
+    return 1
+}
+
+commit_autoboot() {
+    _slot="$1"
+    if [ "$_slot" = "B" ]; then
+        _part=3
+    else
+        _part=2
+    fi
+
+    mkdir -p "$CFG_MNT"
+    mount -t vfat -o rw "$CFG_DEV" "$CFG_MNT"
+    _tmp="${CFG_MNT}/autoboot.txt.tmp"
+    printf '[all]\ntryboot_a_b=1\nboot_partition=%s\n' "$_part" > "$_tmp"
+    sync "$_tmp" 2>/dev/null || sync
+    mv -f "$_tmp" "${CFG_MNT}/autoboot.txt"
+    sync "$CFG_MNT" 2>/dev/null || sync
+    mount -o remount,ro "$CFG_MNT" 2>/dev/null || true
+    umount "$CFG_MNT"
+    rmdir "$CFG_MNT" 2>/dev/null || true
+}
+
+run_commit_check() {
+    if ! is_tryboot; then
+        if [ -f "${UPDATE_DIR}/trial-version" ]; then
+            _failed_ver="$(tr -d '[:space:]' < "${UPDATE_DIR}/trial-version")"
+            printf '%s\n' "$_failed_ver" > "${UPDATE_DIR}/rolled-back-version"
+            rm -f "${UPDATE_DIR}/trial-version" "${UPDATE_DIR}/trial-slot" "${UPDATE_DIR}/pre-update-network"
+            write_status "rolled_back" 0 "Rolled back from v${_failed_ver}" "trial boot failed health check"
+            log_msg "detected rollback from v${_failed_ver}"
+        fi
+        return 0
+    fi
+
+    _trial_ver="unknown"
+    if [ -r "${UPDATE_DIR}/trial-version" ]; then
+        _trial_ver="$(tr -d '[:space:]' < "${UPDATE_DIR}/trial-version")"
+    fi
+    _trial_slot="B"
+    if [ -r "${UPDATE_DIR}/trial-slot" ]; then
+        _trial_slot="$(tr -d '[:space:]' < "${UPDATE_DIR}/trial-slot")"
+    fi
+
+    write_status "trial" 100 "Verifying trial boot v${_trial_ver}…"
+    log_msg "starting trial health checks for v${_trial_ver} (slot ${_trial_slot})"
+
+    _elapsed=0
+    _healthy=0
+    while [ "$_elapsed" -lt 90 ]; do
+        _ds="$(cat "${RUN_DIR}/data-status" 2>/dev/null || true)"
+        if [ "$_ds" = "ok" ] && heartbeat_fresh && api_status_ok; then
+            _healthy=1
+            break
+        fi
+        sleep 2
+        _elapsed=$((_elapsed + 2))
+    done
+
+    if [ "$_healthy" -ne 1 ]; then
+        log_msg "health check timed out after 90s; rebooting to roll back"
+        if [ "${MOLDURA_NO_REBOOT:-0}" != "1" ]; then
+            reboot
+        fi
+        return 1
+    fi
+
+    if [ -r "${UPDATE_DIR}/pre-update-network" ] && [ "$(tr -d '[:space:]' < "${UPDATE_DIR}/pre-update-network")" = "connected" ]; then
+        _net_elapsed=0
+        _net_ok=0
+        while [ "$_net_elapsed" -lt 120 ]; do
+            if [ -r "${RUN_DIR}/network.json" ] && grep -q '"connected"' "${RUN_DIR}/network.json"; then
+                _net_ok=1
+                break
+            fi
+            sleep 2
+            _net_elapsed=$((_net_elapsed + 2))
+        done
+        if [ "$_net_ok" -ne 1 ]; then
+            log_msg "network check timed out after 120s; rebooting to roll back"
+            if [ "${MOLDURA_NO_REBOOT:-0}" != "1" ]; then
+                reboot
+            fi
+            return 1
+        fi
+    fi
+
+    if commit_autoboot "$_trial_slot"; then
+        rm -f "${UPDATE_DIR}/trial-version" "${UPDATE_DIR}/trial-slot" "${UPDATE_DIR}/pre-update-network" "${UPDATE_DIR}/rolled-back-version"
+        write_status "committed" 100 "Update v${_trial_ver} committed"
+        log_msg "committed slot ${_trial_slot} (v${_trial_ver})"
+        return 0
+    fi
+
+    log_msg "failed to commit autoboot.txt; rebooting to roll back"
+    if [ "${MOLDURA_NO_REBOOT:-0}" != "1" ]; then
+        reboot
+    fi
+    return 1
+}
+
+case "${1:-start}" in
+    start)
+        run_commit_check &
+        ;;
+    stop|restart)
+        exit 0
+        ;;
+    status)
+        if is_tryboot; then
+            echo "tryboot active"
+        else
+            echo "committed boot"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}" >&2
+        exit 1
+        ;;
+esac
