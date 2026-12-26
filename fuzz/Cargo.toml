@@ -1,0 +1,29 @@
+[package]
+name = "moldura-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+chrono-tz = "0.10"
+libfuzzer-sys = "0.4"
+moldura-core = { path = "../crates/moldura-core" }
+moldura-web = { path = "../crates/moldura-web" }
+tempfile = "3"
+
+# Keep fuzz targets out of the root Cargo workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "process_upload"
+path = "fuzz_targets/process_upload.rs"
+doc = false
+
+[[bin]]
+name = "filename_parse"
+path = "fuzz_targets/filename_parse.rs"
+doc = false
