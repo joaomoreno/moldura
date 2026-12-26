@@ -8,47 +8,67 @@
 
 | Decision | Choice |
 | --- | --- |
-| **OS & Fast Boot (~2–4s)** | Custom Buildroot Linux (`BR2_EXTERNAL`), read-only SquashFS rootfs, read-only FAT32 `/boot`, `tmpfs` for `/tmp`, `/run`, `/var`, and a separate writable ext4 `/data` partition. `moldura-display` starts immediately after `/data` mounts; Wi-Fi, NTP, and `moldura-web` (`nice -n 10`) start asynchronously in parallel. |
-| **Power-Loss Safety** | Safe to cut power at any instant (manual off switch). Read-only OS + filesystem-only photo storage (no database) + atomic writes (`tmp` → `fsync` → `rename` → `fsync` parent dir) + two-phase thumb-then-photo commit + `e2fsck -p` at boot + startup cleanup of `.tmp/` and orphan thumbnails. |
-| **Process Split** | Two Rust binaries in a Cargo workspace: `moldura-display` (isolated DRM/KMS + OpenGL ES + `evdev` touch UI, plus desktop `winit`/`glutin` dev mode) and `moldura-web` (isolated Axum HTTP server + SIMD image processor + embedded web UI + pure-Rust mDNS responder), sharing `moldura-core`. |
-| **Display & Framing** | Auto-detect resolution via DRM/KMS; fit photo inside screen preserving aspect ratio with black letterbox/pillarbox bars; smooth crossfade transitions; touch swipe physics; tap to open scrollable thumbnail gallery and tap any photo to jump back to slideshow; hardware backlight brightness (`/sys/class/backlight/*`) with software black-overlay fallback and night-time dimming schedule. |
-| **Photos & Web UI** | Photos only (JPEG, PNG, WebP validated via magic bytes; videos strictly rejected); EXIF auto-rotation baked in; EXIF date-taken sorting; shrink-only resize to display resolution + `320×320` square center-cropped thumbnails; mobile-friendly web UI at `http://moldura.local` with batch upload, gallery, delete, and settings. |
+| **OS & Fast Boot** | Custom Buildroot Linux (`BR2_EXTERNAL`, pinned LTS release), read-only SquashFS rootfs, `tmpfs` for `/tmp`, `/run`, `/var`, and a separate writable ext4 `/data`. Target: firmware stage (~1.5–2 s) **+ ≤ 2 s kernel-to-first-photo**. `moldura-display` starts as soon as `/data` is mounted. Network (Ethernet + Wi-Fi), NTP, and `moldura-web` (`nice -n 10`) start asynchronously. |
+| **Partition Layout (frozen at first release)** | 6-partition GPT: `MOLDURA_CFG` (user-editable FAT: `autoboot.txt`, `wifi.conf`, `moldura.conf`), `BOOT_A`/`BOOT_B`, `ROOTFS_A`/`ROOTFS_B`, `MOLDURA_DATA`. The A/B slots enable safe OTA updates through RPi `tryboot` without reflashing, which would erase photos. See [008](008-buildroot-base-rpi4-image.md) and [019](019-ota-updates-ab-tryboot.md). |
+| **Power-Loss Safety** | Safe to cut power at any instant. Read-only OS, filesystem-only photo storage (no database), and atomic writes (`tmp` → `fsync` → `rename` → `fsync` parent dir). Two-phase thumb-then-photo commit. **Single writer** (`moldura-web` holds a `flock`). An `e2fsck` policy that never auto-formats. Online, re-runnable first-boot grow. Startup cleanup of `.tmp/` and orphan thumbs. |
+| **Reliability** | Hardware watchdog (`bcm2835_wdt`) and `panic=5`. Display liveness heartbeat with supervisor respawn. OOM priorities that protect the display. Disk-headroom checks. Waits for a display and handles hotplug instead of crash-looping. An on-screen status overlay for network and storage errors. |
+| **Process Split & Privileges** | Two Rust binaries in one Cargo workspace (lib + bin crates), sharing `moldura-core`. `moldura-display`: DRM/KMS + GLES + `evdev`, plus a desktop `winit`/`glutin` dev mode. `moldura-web`: Axum + SIMD image processor + embedded web UI + `mdns-sd`. **Both run as unprivileged users**, and `moldura-web` binds port 80 via `ip_unprivileged_port_start`. |
+| **Display & Framing** | Auto-detected resolution and optional rotation. Aspect-fit with black letterbox bars. Crossfade, swipe physics, and a tap-to-open thumbnail gallery. Hardware backlight with a software-overlay fallback. Night dimming **in the user's configured timezone**; 0% = DPMS screen off, and tap wakes it for 60 s. The shuffle deck is stable across reloads. |
+| **Photos & Web UI** | JPEG/PNG/WebP only (magic bytes). Videos rejected; HEIC rejected with a helpful message. EXIF orientation baked in. EXIF capture time is timezone-correct, with clock-unsynced fallbacks. ICC → sRGB. Alpha flattened. Memory-bounded (≤ 50 MP, DCT-scaled decode, streamed uploads). Content-hash IDs dedup re-uploads. Shrink-only resize plus `320×320` thumbs. Mobile-first UI at `http://<hostname>.local` **or the IP shown on screen**. |
+| **Security** | Optional PIN (`ADMIN_PIN` in `moldura.conf`), a Host allow-list (DNS rebinding), Origin checks (CSRF), CSP, brute-force throttling, and a fuzzed decoder. Plain HTTP on the LAN is a documented limitation. |
+| **Onboarding** | Ethernet works out of the box. Wi-Fi comes from `wifi.conf` on the SD card, **or** from the setup hotspot (SSID/password/QR on screen) with a captive setup page. |
 
 ---
 
-## Shared Contracts (On-Disk & REST API)
+## Shared Contracts (On-Disk, Run-Dir, Boot Config & REST API)
 
-All agents must adhere to these shared contracts so parallel work integrates cleanly.
+All agents must follow these contracts so parallel work integrates cleanly.
 
 ### 1. Directory Layout
-Configurable via environment variables:
-- `MOLDURA_DATA_DIR` (default: `/data`)
-- `MOLDURA_RUN_DIR` (default: `/run/moldura`)
+Configurable via `MOLDURA_DATA_DIR` (default `/data`) and `MOLDURA_RUN_DIR` (default `/run/moldura`).
 
-Inside `MOLDURA_DATA_DIR`:
-- `photos/<YYYYMMDDTHHMMSSZ>_<12-char-id>.jpg` — Source of truth. Baseline JPEG (quality 88), pre-rotated per EXIF, shrunk to fit display `W × H` (never upscaled).
-- `thumbs/<YYYYMMDDTHHMMSSZ>_<12-char-id>.jpg` — Baseline JPEG (quality 80), square `320×320` center-cropped.
-- `.tmp/` — Staging directory on the same filesystem as `photos/` and `thumbs/` so `rename()` is atomic.
-- `config.json` — Persisted `AppConfig` JSON (`slideshow_interval_secs`, `sort_order`, `brightness_pct`, `night_dim: { enabled, start_hhmm, end_hhmm, brightness_pct }`).
-- `display.json` — Persistent mirror of `/run/moldura/display.json` (updated only when resolution/rotation actually changes, to avoid unnecessary SD writes).
+Inside `MOLDURA_DATA_DIR`. **Single writer: `moldura-web`**, except `display.json`, which `moldura-display` writes:
+- `photos/<YYYYMMDDTHHMMSSZ>_<id>.jpg`: the source of truth. Baseline JPEG (q88), sRGB, pre-rotated, shrunk to fit the display (never upscaled), no metadata.
+- `thumbs/<YYYYMMDDTHHMMSSZ>_<id>.jpg`: baseline JPEG (q80), `320×320` center-crop.
+- `.tmp/`: staging on the same filesystem (atomic `rename`). Only `moldura-web` writes here or cleans it.
+- `.writer.lock`: `flock` held by `moldura-web` for its lifetime.
+- `config.json`: `AppConfig` (`slideshow_interval_secs`, `sort_order`, `brightness_pct`, `night_dim { enabled, start_hhmm, end_hhmm, brightness_pct }`, `timezone`). Every field is `serde(default)` and unknown fields are ignored, so old and new versions stay compatible.
+- `display.json`: persistent mirror of the run-dir file. Written only when it changes, staged as `.display.json.tmp` in the same dir.
+- `wifi.conf`: Wi-Fi credentials from the web setup flow (`020`). `/boot/wifi.conf` overrides it.
+- `.session-key`: HMAC key for PIN sessions (`021`).
+- `update/`: OTA spool and status (`019`).
 
-Inside `MOLDURA_RUN_DIR`:
-- `display.json` — `{ "width": u32, "height": u32, "rotation_deg": u16 }` written on startup by `moldura-display`.
-- `time-synced` — Empty marker file created by NTP/chrony init once wall-clock time is valid (since RPi4 has no battery-backed RTC).
+Inside `MOLDURA_RUN_DIR` (tmpfs):
+- `display.json`: `{ "width": u32, "height": u32, "rotation_deg": u16 }`, written by `moldura-display`.
+- `display.heartbeat`: touched at least every 5 s by `moldura-display`. The supervisor respawns the display if it is older than 30 s.
+- `time-synced`: empty marker touched once NTP has synced (the RPi4 has no RTC).
+- `network.json`: `NetworkStatus` (`state`, `interface`, `ssid`, `ip`, `hostname`, `ap`), written by `network-up`/`ap-fallback`.
+- `data-status`: `ok` | `readonly` | `failed`, written by `S10data-mount`.
+- `wifi-scan.json`: cached scan results (`020`).
 
-### 2. Photo Filename & Sorting Convention
-- Filename: `<YYYYMMDDTHHMMSSZ>_<12-char-id>.jpg` (e.g., `20250814T183045Z_a1b2c3d4e5f6.jpg`).
-- Lexicographical filename order equals chronological order by `taken_at` UTC timestamp.
-- `<12-char-id>` is a lowercase alphanumeric/hex identifier unique per photo (`PhotoId`).
+### 2. Boot Config (`/boot` = `MOLDURA_CFG` FAT partition, mounted read-only)
+- `wifi.conf`: `SSID=`, `PSK=`, `COUNTRY=` (CRLF and BOM tolerated).
+- `moldura.conf`: whitelisted `KEY=VALUE` lines, parsed and never sourced: `HOSTNAME` (default `moldura`), `ROTATION` (`0|90|180|270`), `ADMIN_PIN` (optional).
+- `FORMAT_DATA`: opt-in marker that reformats `/data` **only** if it is unrecoverable (`data-status = failed`).
 
-### 3. REST API Contract (`moldura-web`)
-- `GET /api/photos?order=desc|asc` → `200 OK` JSON array of `{ id, taken_at, width, height, url, thumb_url }`
-- `POST /api/photos` → `200 OK` multipart upload (multiple files, optional `last_modified` hints); returns `{ uploaded: [...], errors: [{ filename, reason }] }`
-- `DELETE /api/photos/:id` → `204 No Content` (or `404 Not Found`)
-- `GET /photos/:id` and `GET /thumbs/:id` → `200 OK` `image/jpeg` with `Cache-Control: public, max-age=31536000, immutable`
-- `GET /api/config` → `200 OK` `AppConfig` JSON
-- `PUT /api/config` → `200 OK` updated `AppConfig` JSON (validated, atomically saved)
-- `GET /api/status` → `200 OK` `{ display: DisplayInfo, photo_count, storage_total_bytes, storage_free_bytes, uptime_secs, hostname }`
+### 3. Photo Filename, ID & Sorting
+- Filename: `<YYYYMMDDTHHMMSSZ>_<id>.jpg`. Lexicographic order = chronological order by UTC `taken_at`.
+- `<id>` = `PhotoId` = the **first 12 hex chars of the SHA-256 of the original uploaded bytes**. Re-uploading the same file is a no-op (`duplicate: true`).
+- Width and height come from the JPEG header, cached in `PhotoIndex` (`002`), and are not part of the filename.
+- Storage sorts asc/desc only. **`Shuffle` is implemented in `moldura-display`** (`005`).
+
+### 4. REST API Contract (`moldura-web`)
+- `GET /api/photos?order=desc|asc` → `200` `[{ id, taken_at, width, height, url, thumb_url }]`
+- `POST /api/photos`: multipart `files[]` with optional `last_modified[]` and `client_now`, one or more files per request. Returns `200 { uploaded: [{ id, taken_at, width, height, url, thumb_url, duplicate }], errors: [{ filename, reason }] }`. Possible reasons include unsupported format, HEIC hint, too large, and `storage full`.
+- `DELETE /api/photos/:id` → `204` / `404`
+- `GET /photos/:id`, `GET /thumbs/:id` → `200 image/jpeg`, `Cache-Control: public, max-age=31536000, immutable`
+- `GET /api/config` → `200 AppConfig`. `PUT /api/config` → `200 AppConfig`. Numeric values are clamped; malformed `HH:MM`, an unknown timezone, or bad types return `400 { error }`.
+- `GET /api/status` → `200 { display, display_known, photo_count, storage_total_bytes, storage_free_bytes, uptime_secs, hostname, network, data_status, time_synced, version }`
+- `GET /api/session` → `{ pin_required, authenticated }`. `POST /api/session { pin }` → `204` + cookie / `401` / `429`. `DELETE /api/session` (`021`).
+- `GET /api/export.zip`: streamed store-only ZIP of all photos (`021`).
+- `GET /api/wifi`, `GET /api/wifi/scan`, `PUT /api/wifi { ssid, psk, country }` (`020`).
+- `GET /api/update`, `POST /api/update` (signed bundle) (`019`).
+- With `ADMIN_PIN` set, everything except static assets and `/api/session` requires a session (`401` otherwise). Always: a foreign `Host` → `421`; a cross-origin state-changing request → `403`.
 
 ---
 
@@ -59,12 +79,13 @@ flowchart TD
     I001["001: Workspace & Core Contracts"]
     I008["008: Buildroot Base RPi4 Image"]
 
-    I002["002: Atomic Storage & Watcher"]
+    I002["002: Atomic Storage, Index & Watcher"]
     I003["003: Image Processing Pipeline"]
     I004["004: Touch Gesture Recognizer"]
     I005["005: Slideshow & Gallery State"]
     I006["006: Brightness & Dimming"]
     I007["007: Web Frontend UI"]
+    I018["018: CI, Toolchain & Build Tooling"]
 
     I009["009: GLES Renderer & Texture Cache"]
     I010["010: Desktop Dev Backend"]
@@ -73,9 +94,13 @@ flowchart TD
 
     I013["013: Display Binary Integration"]
     I014["014: Buildroot Moldura Package & Boot"]
-    I015["015: E2E & Power-Loss Test Scaffold"]
-    I016["016: Virtualized Visual, Screenshot & Recording Test Scaffold"]
-    I017["017: QEMU aarch64 Full-OS Virtualization Test Scaffold"]
+    I015["015: E2E & Power-Loss Tests"]
+    I016["016: Visual, Screenshot & Recording Tests"]
+    I020["020: Wi-Fi Onboarding Hotspot"]
+    I021["021: Web Security & Export"]
+
+    I017["017: QEMU aarch64 Full-OS Tests"]
+    I019["019: OTA Updates (tryboot A/B)"]
 
     I001 --> I002
     I001 --> I003
@@ -83,6 +108,7 @@ flowchart TD
     I001 --> I005
     I001 --> I006
     I001 --> I007
+    I001 --> I018
     I001 --> I009
     I001 --> I010
     I001 --> I011
@@ -107,62 +133,72 @@ flowchart TD
     I008 --> I014
     I012 --> I014
     I013 --> I014
+    I018 --> I014
 
     I012 --> I015
     I013 --> I015
-
     I012 --> I016
     I013 --> I016
 
+    I008 --> I020
+    I012 --> I020
+    I012 --> I021
+
     I014 --> I017
+
+    I008 --> I019
+    I012 --> I019
+    I014 --> I019
+    I018 --> I019
 ```
 
 ---
 
 ## Issue Index
 
-| ID | Issue | Wave | Area | Depends On | Blocks | Owned Paths |
+| ID | Issue | Wave | Area | Depends on | Blocks | Owned paths (summary) |
 | --- | --- | --- | --- | --- | --- | --- |
-| 001 | [Workspace and Core Contracts](001-workspace-and-core-contracts.md) | 0 | Workspace / Core | — | 002–007, 009–011 | `Cargo.toml`, `crates/moldura-core/src/{lib,types,config,paths,error}.rs`, skeleton `crates/moldura-{web,display}/` |
-| 008 | [Buildroot Base RPi4 Image](008-buildroot-base-rpi4-image.md) | 0 | Buildroot / OS | — | 014 | `buildroot/external.desc`, `buildroot/external.mk`, `buildroot/Config.in`, `buildroot/configs/`, `buildroot/board/` |
-| 002 | [Atomic Storage and Watcher](002-atomic-storage-and-watcher.md) | 1 | Core | 001 | 012, 013 | `crates/moldura-core/src/{storage,watcher}.rs` |
+| 001 | [Workspace and Core Contracts](001-workspace-and-core-contracts.md) | 0 | Workspace / Core | — | 002–007, 009–011, 018 | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, crate manifests, all `lib.rs`/`main.rs`, `moldura-core/src/{types,config,paths,error,status}.rs`, **all module stubs** |
+| 008 | [Buildroot Base RPi4 Image](008-buildroot-base-rpi4-image.md) | 0 | Buildroot / OS | — | 014, 019, 020 | `buildroot/{external.desc,external.mk,Config.in}`, `buildroot/configs/moldura_rpi4_defconfig`, `buildroot/board/moldura-rpi4/` (except files owned by 014/020) |
+| 002 | [Atomic Storage, Index and Watcher](002-atomic-storage-and-watcher.md) | 1 | Core | 001 | 012, 013 | `crates/moldura-core/src/{storage,index,watcher}.rs` |
 | 003 | [Image Processing Pipeline](003-image-processing-pipeline.md) | 1 | Web | 001 | 012 | `crates/moldura-web/src/processor.rs` |
 | 004 | [Touch Gesture Recognizer](004-touch-gesture-recognizer.md) | 1 | Display | 001 | 010, 011 | `crates/moldura-display/src/{input,gesture}.rs` |
-| 005 | [Slideshow and Gallery State](005-slideshow-and-gallery-state.md) | 1 | Display | 001 | 009, 013 | `crates/moldura-display/src/{state,layout}.rs` |
+| 005 | [Slideshow and Gallery State](005-slideshow-and-gallery-state.md) | 1 | Display | 001 | 009, 013 | `crates/moldura-display/src/{state,layout,shuffle}.rs` |
 | 006 | [Brightness and Dimming](006-brightness-and-dimming.md) | 1 | Display | 001 | 013 | `crates/moldura-display/src/brightness.rs` |
-| 007 | [Web Frontend UI](007-web-frontend-ui.md) | 1 | Web UI | 001 | 012 | `web/{index.html,styles.css,app.js}` |
+| 007 | [Web Frontend UI](007-web-frontend-ui.md) | 1 | Web UI | 001 | 012 | `web/` (all UI, incl. PIN/export/Wi-Fi/update screens) |
+| 018 | [CI, Toolchain and Build Tooling](018-ci-toolchain-and-build-tooling.md) | 1 | Infra / CI | 001 | 014, 019 | `.github/workflows/`, `scripts/{buildroot.version,fetch-buildroot.sh,build-image.sh,dev.sh,lint-shell.sh}`, `README.md` |
 | 009 | [GLES Renderer and Texture Cache](009-gles-renderer-and-texture-cache.md) | 2 | Display | 001, 005 | 010, 011, 013 | `crates/moldura-display/src/renderer/`, `crates/moldura-display/src/backend/mod.rs` |
 | 010 | [Desktop Dev Backend](010-desktop-dev-backend.md) | 2 | Display | 001, 004, 009 | 013 | `crates/moldura-display/src/backend/desktop.rs` |
 | 011 | [DRM/KMS and evdev Backend](011-drm-kms-evdev-backend.md) | 2 | Display | 001, 004, 009 | 013 | `crates/moldura-display/src/backend/drm.rs` |
-| 012 | [Web Server API and mDNS](012-web-server-api-and-mdns.md) | 2 | Web | 002, 003, 007 | 014, 015, 016 | `crates/moldura-web/src/{main,server,routes,mdns}.rs` |
+| 012 | [Web Server API and mDNS](012-web-server-api-and-mdns.md) | 2 | Web | 002, 003, 007 | 014, 015, 016, 019, 020, 021 | `crates/moldura-web/src/{main,server,routes,mdns}.rs` |
 | 013 | [Display Binary Integration](013-display-binary-integration.md) | 3 | Display | 002, 005, 006, 009, 010, 011 | 014, 015, 016 | `crates/moldura-display/src/{main,app}.rs` |
-| 014 | [Buildroot Moldura Package and Boot](014-buildroot-moldura-package-and-boot.md) | 3 | Buildroot / OS | 008, 012, 013 | 017 | `buildroot/package/moldura/`, init scripts in `buildroot/board/`, `docs/flashing-and-setup.md` |
-| 015 | [E2E & Power-Loss Test Scaffold](015-e2e-integration-and-powerloss-tests.md) | 3 | QA / Integration | 012, 013 | — | `tests/`, `scripts/check-cross-compile.sh`, `docs/hardware-verification.md` |
-| 016 | [Virtualized Visual, Screenshot & Recording Test Scaffold](016-visual-testing-screenshots-and-recordings.md) | 3 | QA / Visual & Virtualized UI | 012, 013 | — | `tests/visual/`, `scripts/test-visual.sh`, `scripts/record-demo.sh` |
-| 017 | [QEMU aarch64 Full-OS Virtualization Test Scaffold](017-qemu-aarch64-os-virtualization-tests.md) | 4 | Buildroot / QEMU Virtualization | 014 | — | `buildroot/configs/moldura_qemu_aarch64_defconfig`, `buildroot/board/moldura-qemu-aarch64/`, `scripts/test-qemu.sh` |
-
----
+| 014 | [Buildroot Moldura Package and Boot](014-buildroot-moldura-package-and-boot.md) | 3 | Buildroot / OS | 008, 012, 013, 018 | 017, 019 | `buildroot/package/moldura/`, `init.d/{S15watchdog,S20moldura-display,S40moldura-network-web}`, `docs/flashing-and-setup.md` |
+| 015 | [E2E & Power-Loss Tests](015-e2e-integration-and-powerloss-tests.md) | 3 | QA / Integration | 012, 013 | — | `crates/moldura-e2e/`, `scripts/check-cross-compile.sh`, `docs/hardware-verification.md` |
+| 016 | [Visual, Screenshot & Recording Tests](016-visual-testing-screenshots-and-recordings.md) | 3 | QA / Visual | 012, 013 (021 optional) | — | `tests/visual/`, `scripts/test-visual.sh`, `scripts/record-demo.sh` |
+| 020 | [Wi-Fi Onboarding Hotspot](020-wifi-onboarding-setup-hotspot.md) | 3 | OS + Web | 008, 012 | — | `rootfs_overlay/usr/libexec/moldura/ap-fallback`, `rootfs_overlay/etc/moldura/ap/`, `crates/moldura-web/src/setup.rs` |
+| 021 | [Web Security & Export](021-web-security-and-export.md) | 3 | Web | 012 | — | `crates/moldura-web/src/{auth,export}.rs`, `fuzz/`, `docs/security.md` |
+| 017 | [QEMU aarch64 Full-OS Tests](017-qemu-aarch64-os-virtualization-tests.md) | 4 | Buildroot / QEMU | 014 | — | `buildroot/configs/moldura_qemu_aarch64_defconfig`, `buildroot/board/moldura-qemu-aarch64/`, `scripts/test-qemu.sh` |
+| 019 | [OTA Updates (tryboot A/B)](019-ota-updates-ab-tryboot.md) | 4 | OS + Web | 008, 012, 014, 018 | — | `crates/moldura-web/src/update.rs`, `moldura-update`, `init.d/{S30moldura-updater,S90moldura-commit}`, `scripts/make-update-bundle.sh`, `docs/updating.md` |
 
 > [!NOTE]
-> All agents must follow [../AGENTS.md](../AGENTS.md) for Git branching/commit hygiene, testing requirements (unit, integration, E2E, virtualized screenshots/recordings, QEMU), and code quality gates (`cargo fmt`, `cargo clippy`, `cargo test`).
+> **Shared append-only files:** `Cargo.toml`/`Cargo.lock` (dependency lines) and `buildroot/configs/moldura_rpi4_defconfig` (`014` adds `BR2_PACKAGE_MOLDURA=y`; `020` adds `hostapd`/`dnsmasq`). Every other path has exactly one owner. All agents must follow [../AGENTS.md](../AGENTS.md) for branching, **commit-and-push-often**, testing, and the quality-gate matrix.
 
 ---
 
 ## Parallel Execution Guide for Agents
 
-1. **Wave 0 (Start immediately in parallel):**
-   - Agent A takes `001` (Rust workspace + core types).
-   - Agent B takes `008` (Buildroot RPi4 base OS image — completely independent of Rust code).
-2. **Wave 1 (Up to 6 agents in parallel once `001` merges):**
-   - `002` (Atomic storage & watcher), `003` (Image processor), `004` (Gesture recognizer), `005` (Slideshow & gallery state), `006` (Brightness & dimming), `007` (Web frontend UI).
-   - Each issue owns disjoint files so there are no merge conflicts.
-3. **Wave 2 (Parallel once Wave 1 dependencies complete):**
-   - `009` starts as soon as `005` is done; `010` and `011` start in parallel as soon as `004` and `009` are done.
-   - `012` starts as soon as `002`, `003`, and `007` are done.
-4. **Wave 3 (Integration, packaging, E2E & visual validation):**
-   - `013` integrates `moldura-display`.
-   - `014` packages both binaries into Buildroot and wires boot scripts.
-   - `015` runs full E2E, fault-injection, and cross-compile verification.
-   - `016` runs virtualized `Xvfb` + Playwright visual tests, screenshots, and screen recordings.
-5. **Wave 4 (Full-OS virtualization):**
-   - `017` boots the Buildroot `aarch64` image in QEMU, captures framebuffer screenshots/recordings, and tests hard power-cuts.
+1. **Wave 0 (start immediately, in parallel):**
+   - `001` (Rust workspace, core types, **all module stubs**). Pick the toolchain to match the latest Buildroot LTS `host-rust`; `018` confirms it.
+   - `008` (Buildroot RPi4 base OS image, independent of the Rust code).
+2. **Wave 1 (up to 7 agents in parallel once `001` merges):**
+   - `002`, `003`, `004`, `005`, `006`, `007`, `018`. The stubs mean each one edits only its own files.
+3. **Wave 2:**
+   - `009` once `005` is done. `010` and `011` once `004` and `009` are done.
+   - `012` once `002`, `003`, and `007` are done.
+4. **Wave 3 (integration, packaging, hardening, tests):**
+   - `013` integrates `moldura-display`. `014` packages and supervises both binaries.
+   - `020` (Wi-Fi onboarding) and `021` (security + export) once `012` lands.
+   - `015` (E2E + power loss) and `016` (visual) once `012` and `013` land.
+5. **Wave 4 (full-OS):**
+   - `017` boots the image in QEMU with power-cut, corruption, and hang injection.
+   - `019` ships OTA updates on the A/B slots reserved by `008`.

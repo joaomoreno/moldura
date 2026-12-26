@@ -28,7 +28,7 @@ Every change must be backed by tests at the appropriate layers:
 2. **Integration Tests (Required for cross-module boundaries):**
    - Test HTTP routes (`tower::ServiceExt` / ephemeral TCP), `PhotoStorage` + `StorageWatcher` + `AppState` wiring, and backend adapters.
 3. **E2E & Power-Loss Tests (Scaffold: [015](issues/015-e2e-integration-and-powerloss-tests.md)):**
-   - Exercise `moldura-web` + storage + state machine together against isolated temporary `/data` and `/run/moldura` directories, including simulated mid-write crash recovery.
+   - Exercise `moldura-web` + storage + state machine together against isolated temporary `/data` and `/run/moldura` directories, including simulated mid-write crash recovery. Cross-crate tests live in `crates/moldura-e2e/tests/`. A root `tests/` dir is never compiled, because the workspace root is a virtual manifest.
 4. **Virtualized Visual Validation, Screenshots & Screen Recordings (Scaffold: [016](issues/016-visual-testing-screenshots-and-recordings.md)):**
    - Any change touching `moldura-display` rendering, gestures, layout, dimming, or `web/` UI must be validated under `Xvfb` + Mesa `llvmpipe` (`LIBGL_ALWAYS_SOFTWARE=1`) and/or headless Chromium/Playwright.
    - Capture PNG screenshots and MP4/WebM screen recordings into `test-artifacts/` and validate rendered pixels, layouts, and responsive viewports (`375×812` mobile, `1280×800` desktop).
