@@ -1,0 +1,265 @@
+#!/bin/sh
+set -u
+
+RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
+DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
+NETWORK_UP="${MOLDURA_NETWORK_UP:-/usr/libexec/moldura/network-up}"
+HOSTAPD_TEMPLATE="${MOLDURA_HOSTAPD_TEMPLATE:-/etc/moldura/ap/hostapd.conf.in}"
+DNSMASQ_CONF="${MOLDURA_DNSMASQ_CONF:-/etc/moldura/ap/dnsmasq.conf}"
+WLAN_IFACE="${MOLDURA_WLAN_IFACE:-wlan0}"
+ETH_IFACE="${MOLDURA_ETH_IFACE:-eth0}"
+
+HOSTAPD_PID="${RUN_DIR}/hostapd.pid"
+DNSMASQ_PID="${RUN_DIR}/dnsmasq-ap.pid"
+HOSTAPD_CONF="${RUN_DIR}/hostapd.conf"
+
+json_escape() {
+	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+write_setup_ap_json() {
+	_ap_ssid="$1"
+	_ap_pass="$2"
+	_host=$(hostname 2>/dev/null || printf 'moldura')
+
+	mkdir -p "$RUN_DIR"
+	cat > "${RUN_DIR}/network.json.tmp" <<EOF
+{"state":"setup_ap","interface":"$(json_escape "$WLAN_IFACE")","ssid":null,"ip":"192.168.4.1","hostname":"$(json_escape "$_host")","ap":{"ssid":"$(json_escape "$_ap_ssid")","password":"$(json_escape "$_ap_pass")"}}
+EOF
+	mv -f "${RUN_DIR}/network.json.tmp" "${RUN_DIR}/network.json"
+}
+
+ethernet_has_link() {
+	[ -r "/sys/class/net/${ETH_IFACE}/carrier" ] || return 1
+	[ "$(cat "/sys/class/net/${ETH_IFACE}/carrier" 2>/dev/null || printf '0')" = "1" ]
+}
+
+wifi_is_connected() {
+	command -v wpa_cli >/dev/null 2>&1 || return 1
+	wpa_cli -i "$WLAN_IFACE" status 2>/dev/null | grep -q '^wpa_state=COMPLETED$' || return 1
+	ip -4 -o addr show dev "$WLAN_IFACE" 2>/dev/null | grep -q 'inet '
+}
+
+scan_wifi_networks() {
+	_update_empty="$1"
+	_scan_out="${RUN_DIR}/wifi-scan.json"
+	_scan_tmp="${RUN_DIR}/wifi-scan.json.tmp"
+
+	if ! command -v iw >/dev/null 2>&1 || [ ! -d "/sys/class/net/${WLAN_IFACE}" ]; then
+		if [ "$_update_empty" -eq 1 ] && [ ! -f "$_scan_out" ]; then
+			printf '[]\n' > "$_scan_tmp"
+			mv -f "$_scan_tmp" "$_scan_out"
+		fi
+		return 1
+	fi
+
+	ip link set "$WLAN_IFACE" up >/dev/null 2>&1 || true
+
+	_raw_scan=$(iw dev "$WLAN_IFACE" scan 2>/dev/null) || {
+		if [ "$_update_empty" -eq 1 ] && [ ! -f "$_scan_out" ]; then
+			printf '[]\n' > "$_scan_tmp"
+			mv -f "$_scan_tmp" "$_scan_out"
+		fi
+		return 1
+	}
+
+	printf '%s\n' "$_raw_scan" | awk '
+		function flush_bss() {
+			if (ssid != "") {
+				if (!(ssid in seen) || sig > best_sig[ssid]) {
+					seen[ssid] = 1
+					best_sig[ssid] = sig
+					best_sec[ssid] = sec
+				}
+			}
+			ssid = ""
+			sig = -100
+			sec = 0
+		}
+		function json_esc(s,    out, i, c) {
+			out = ""
+			for (i = 1; i <= length(s); i++) {
+				c = substr(s, i, 1)
+				if (c == "\\") out = out "\\\\"
+				else if (c == "\"") out = out "\\\""
+				else if (c >= " ") out = out c
+			}
+			return out
+		}
+		/^BSS / {
+			flush_bss()
+			next
+		}
+		/^[[:space:]]*SSID: / {
+			sub(/^[[:space:]]*SSID: /, "")
+			ssid = $0
+			next
+		}
+		/^[[:space:]]*signal: / {
+			sub(/^[[:space:]]*signal: /, "")
+			split($0, a, ".")
+			sig = a[1] + 0
+			next
+		}
+		/^[[:space:]]*(RSN:|WPA:)/ || (/^[[:space:]]*capability:/ && /Privacy/) {
+			sec = 1
+			next
+		}
+		END {
+			flush_bss()
+			printf "["
+			first = 1
+			for (s in seen) {
+				if (!first) printf ","
+				first = 0
+				printf "{\"ssid\":\"%s\",\"signal\":%d,\"secure\":%s}", json_esc(s), best_sig[s], (best_sec[s] ? "true" : "false")
+			}
+			printf "]\n"
+		}
+	' > "$_scan_tmp"
+
+	mv -f "$_scan_tmp" "$_scan_out"
+	return 0
+}
+
+ap_ssid_from_mac() {
+	_mac=$(cat "/sys/class/net/${WLAN_IFACE}/address" 2>/dev/null || printf '00:00:00:00:00:00')
+	_suffix=$(printf '%s' "$_mac" | tr -d ':' | tr '[:lower:]' '[:upper:]' | awk '{ print substr($0, length($0) - 3) }')
+	if [ "${#_suffix}" -ne 4 ]; then
+		_suffix="0000"
+	fi
+	printf 'Moldura-%s' "$_suffix"
+}
+
+generate_passphrase() {
+	od -An -tu1 -N8 /dev/urandom 2>/dev/null | awk '
+		BEGIN {
+			n = split("amber ash bay birch brook canyon cedar clay cloud clover coral cove creek crest dawn dew dusk elm ember fern fig flint foam fog fox frost gale gem glen grove hawk haze heath hill ivy jade jay lake lark leaf lime lynx maple mist moss oak olive opal orbit pine plum pond quartz reed ridge river robin sage sand seal sky slate snow spark star stone sun surf swift thorn tide trail vale vine wave willow wind wren", words, " ")
+		}
+		{
+			out = ""
+			count = 0
+			for (i = 1; i <= NF && count < 8; i++) {
+				idx = ($i % n) + 1
+				out = (count == 0) ? words[idx] : (out "-" words[idx])
+				count++
+			}
+			while (count < 8) {
+				out = out "-" words[(count % n) + 1]
+				count++
+			}
+			print out
+		}
+	'
+}
+
+wifi_conf_fingerprint() {
+	_cfg="${DATA_DIR}/wifi.conf"
+	if [ -r "$_cfg" ]; then
+		cksum "$_cfg" 2>/dev/null || printf 'present'
+	else
+		printf 'missing'
+	fi
+}
+
+stop_sta_services() {
+	if [ -f /run/wpa_supplicant.pid ]; then
+		kill "$(cat /run/wpa_supplicant.pid 2>/dev/null || true)" >/dev/null 2>&1 || true
+		rm -f /run/wpa_supplicant.pid
+	fi
+	if [ -f /run/udhcpc.wlan0.pid ]; then
+		kill "$(cat /run/udhcpc.wlan0.pid 2>/dev/null || true)" >/dev/null 2>&1 || true
+		rm -f /run/udhcpc.wlan0.pid
+	fi
+}
+
+cleanup_ap() {
+	if [ -f "$DNSMASQ_PID" ]; then
+		kill "$(cat "$DNSMASQ_PID" 2>/dev/null || true)" >/dev/null 2>&1 || true
+		rm -f "$DNSMASQ_PID"
+	fi
+	if [ -f "$HOSTAPD_PID" ]; then
+		kill "$(cat "$HOSTAPD_PID" 2>/dev/null || true)" >/dev/null 2>&1 || true
+		rm -f "$HOSTAPD_PID"
+	fi
+	rm -f "$HOSTAPD_CONF"
+	ip addr flush dev "$WLAN_IFACE" >/dev/null 2>&1 || true
+}
+
+on_signal() {
+	cleanup_ap
+	exit 0
+}
+
+main() {
+	mkdir -p "$RUN_DIR"
+
+	if ethernet_has_link || wifi_is_connected; then
+		if [ -x "$NETWORK_UP" ]; then
+			exec "$NETWORK_UP"
+		fi
+		exit 0
+	fi
+
+	trap on_signal INT TERM
+
+	scan_wifi_networks 1 || true
+	stop_sta_services
+
+	_ap_ssid=$(ap_ssid_from_mac)
+	_ap_pass=$(generate_passphrase)
+	_country="${WIFI_COUNTRY:-US}"
+
+	ip addr flush dev "$WLAN_IFACE" >/dev/null 2>&1 || true
+	ip addr add 192.168.4.1/24 dev "$WLAN_IFACE" >/dev/null 2>&1 || true
+	ip link set "$WLAN_IFACE" up >/dev/null 2>&1 || true
+
+	umask 077
+	awk -v ssid="$_ap_ssid" -v pass="$_ap_pass" -v country="$_country" '
+		{
+			gsub(/@SSID@/, ssid)
+			gsub(/@PASSWORD@/, pass)
+			gsub(/@COUNTRY@/, country)
+			print
+		}
+	' "$HOSTAPD_TEMPLATE" > "$HOSTAPD_CONF"
+	chmod 0600 "$HOSTAPD_CONF"
+
+	hostapd -B -P "$HOSTAPD_PID" "$HOSTAPD_CONF" >/dev/null 2>&1 || {
+		cleanup_ap
+		exit 1
+	}
+
+	dnsmasq -C "$DNSMASQ_CONF" -x "$DNSMASQ_PID" >/dev/null 2>&1 || {
+		cleanup_ap
+		exit 1
+	}
+
+	write_setup_ap_json "$_ap_ssid" "$_ap_pass"
+
+	_initial_fp=$(wifi_conf_fingerprint)
+	_scan_elapsed=0
+
+	while :; do
+		sleep 2
+
+		if ethernet_has_link; then
+			cleanup_ap
+			exec "$NETWORK_UP"
+		fi
+
+		_current_fp=$(wifi_conf_fingerprint)
+		if [ "$_current_fp" != "$_initial_fp" ]; then
+			cleanup_ap
+			exec "$NETWORK_UP"
+		fi
+
+		_scan_elapsed=$((_scan_elapsed + 2))
+		if [ "$_scan_elapsed" -ge 60 ]; then
+			_scan_elapsed=0
+			scan_wifi_networks 0 >/dev/null 2>&1 || true
+		fi
+	done
+}
+
+main "$@"
