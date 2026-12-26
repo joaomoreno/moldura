@@ -276,11 +276,28 @@ if gallery_rows:
         f"max={max(r['total_ms'] for r in gallery_rows):.2f}"
     )
 
+# Frames in the middle of an active scroll/drag (consecutive frames with changing scroll_y)
+active_scroll_dts = [
+    gallery_rows[i]["dt_ms"]
+    for i in range(2, len(gallery_rows))
+    if abs(gallery_rows[i]["scroll_y"] - gallery_rows[i - 1]["scroll_y"]) > 0.1
+    and abs(gallery_rows[i - 1]["scroll_y"] - gallery_rows[i - 2]["scroll_y"]) > 0.1
+]
+if active_scroll_dts:
+    print(
+        f"  Active scroll dt_ms p50={pct(active_scroll_dts, 50):.2f} "
+        f"p95={pct(active_scroll_dts, 95):.2f} max={max(active_scroll_dts):.2f} "
+        f"(n={len(active_scroll_dts)})"
+    )
+
 assert len(cf_bursts) >= 2, f"Expected >= 2 crossfades, got {len(cf_bursts)}"
 min_cf_frames = min(len(b) for b in cf_bursts)
 assert min_cf_frames >= 12, f"Sluggish crossfade: only {min_cf_frames} frames in a 0.5s transition"
 
 assert gallery_rows, "No gallery frames recorded"
+assert active_scroll_dts, "No active scroll frames recorded"
+active_dt_p95 = pct(active_scroll_dts, 95)
+assert active_dt_p95 < 25.0, f"Sluggish active scroll/drag frame delta: p95 dt_ms={active_dt_p95:.2f}"
 min_y = min(r["scroll_y"] for r in gallery_rows)
 max_y = max(r["scroll_y"] for r in gallery_rows)
 assert min_y >= -140.0, f"Runaway upward overscroll: {min_y:.1f}"
