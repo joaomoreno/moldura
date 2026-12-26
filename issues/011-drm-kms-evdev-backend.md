@@ -7,7 +7,7 @@
 - **Blocks:** 013
 - **Owned paths:**
   - `crates/moldura-display/src/backend/drm.rs`
-  - `crates/moldura-display/Cargo.toml` (add `drm`, `gbm`, `khronos-egl`, `evdev` behind `drm-backend` feature)
+  - (`drm`, `gbm`, `khronos-egl`, `evdev` are pre-declared behind `drm-backend` by `001`)
 
 ---
 
@@ -22,8 +22,8 @@ Implement the production Raspberry Pi 4 display and touch backend (`--features d
 Implements `DisplayBackend` from `009` and emits `TouchEvent`s from `004`.
 
 ### Auto-Detected `DisplayInfo`
-- Reads the preferred/first mode from the connected DRM connector (`mode.size()` -> `width`, `height`).
-- Optional `MOLDURA_ROTATION` env var (`0`, `90`, `180`, `270`, default `0`) for portrait-mounted frames; swaps `DisplayInfo.width` / `height` when `90` or `270` and transforms touch coordinates accordingly.
+- Reads the preferred or first mode from the connected DRM connector (`mode.size()` -> `width`, `height`).
+- Rotation comes from `MOLDURA_ROTATION` (`0`, `90`, `180`, `270`, default `0`). The init script exports it from the user-editable `/boot/moldura.conf` (`ROTATION=`, see `008`/`014`), because the rootfs is read-only. For `90`/`270`, swap `DisplayInfo.width`/`height` and transform touch coordinates to match.
 
 ---
 
@@ -42,7 +42,11 @@ Implements `DisplayBackend` from `009` and emits `TouchEvent`s from `004`.
    - Read `absinfo` (`minimum`, `maximum`) for X and Y axes and linearly scale raw touch coordinates to `[0, screen_w)` × `[0, screen_h)`.
    - Apply touch coordinate rotation if `MOLDURA_ROTATION` is `90`, `180`, or `270`.
 4. **Clean restore on exit:**
-   - Save original CRTC state on startup and restore it on `Drop` (nice for SSH/console debugging).
+   - Save the original CRTC state at startup and restore it on `Drop` (useful for SSH/console debugging).
+5. **No display at boot and hotplug:**
+   - If no card has a `Connected` connector (for example, the HDMI monitor is off or unplugged), **do not exit**. Log the condition, then retry discovery every 2 s, so the supervisor doesn't crash-loop. `013` shows nothing until a display appears.
+   - At runtime, if `page_flip`/`set_crtc` fails with a disconnect-type error, emit `BackendEvent::DisplayLost`, tear down GBM/EGL, and re-run discovery. The renderer re-creates its GL resources.
+6. **Screen power:** implement `set_display_power(on)` through the connector's `DPMS` property (or by disabling the CRTC). Skip page flips while the screen is off.
 
 ---
 
@@ -51,6 +55,7 @@ Implements `DisplayBackend` from `009` and emits `TouchEvent`s from `004`.
 - **RPi4 dual-DRM trap:** Raspberry Pi 4 exposes `/dev/dri/card0` (`v3d`, render-only, 0 connectors) and `/dev/dri/card1` (`vc4`, KMS display, HDMI/DSI connectors) — or vice versa depending on probe order. Always iterate `/dev/dri/card*` and pick the first card that has a `Connected` connector!
 - `evdev` touch devices may appear slightly after boot if USB/I2C probes late; if no touch device is found initially, log a warning and optionally re-scan periodically rather than crashing the slideshow.
 - Gate everything behind `#[cfg(all(target_os = "linux", feature = "drm-backend"))]`.
+- `moldura-display` may run as a non-root user in the `video` and `input` groups (`014`). The first opener of a card becomes DRM master without `CAP_SYS_ADMIN`, so open the card once and keep the fd. If master acquisition fails as non-root, report it clearly. `014` may fall back to running the display as root, but `moldura-web` never runs as root.
 
 ---
 
@@ -59,7 +64,9 @@ Implements `DisplayBackend` from `009` and emits `TouchEvent`s from `004`.
 - [ ] `cargo check -p moldura-display --no-default-features --features drm-backend` compiles cleanly on Linux.
 - [ ] Card discovery selects the KMS card with a connected display rather than assuming `card0`.
 - [ ] Touch coordinate scaling & 0/90/180/270° rotation math is unit-tested.
-- [ ] Cleanly handles missing touch device (displays slideshow without panicking).
+- [ ] Cleanly handles a missing touch device (shows the slideshow without panicking).
+- [ ] Survives having no connected display at startup (keeps retrying) and recovers after a reconnect.
+- [ ] `set_display_power(false/true)` toggles DPMS.
 
 ---
 

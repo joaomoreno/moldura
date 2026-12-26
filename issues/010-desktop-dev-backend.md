@@ -7,7 +7,7 @@
 - **Blocks:** 013
 - **Owned paths:**
   - `crates/moldura-display/src/backend/desktop.rs`
-  - `crates/moldura-display/Cargo.toml` (add `winit`, `glutin`, `glutin-winit`, `raw-window-handle` behind `desktop-backend` feature)
+  - (`winit`, `glutin`, `glutin-winit`, `raw-window-handle` are pre-declared behind `desktop-backend` by `001`)
 
 ---
 
@@ -40,6 +40,7 @@ Implements `DisplayBackend` from `009` and emits `TouchEvent`s from `004`.
    - `Right` / `Left` arrows -> trigger next/prev photo swipe or synthetic swipe.
    - `G` -> toggle Gallery / Slideshow (or synthetic tap).
    - `Esc` / `Q` -> `BackendEvent::Quit`.
+   - `set_display_power(false)` clears to black and logs it, so screen-off can be checked in screenshots.
 4. **Headless Virtualization & Screenshot Support (`016`):**
    - Ensure `glutin` + `winit` initializes cleanly under `Xvfb` with Mesa `llvmpipe` (`LIBGL_ALWAYS_SOFTWARE=1`), with no hard requirement for hardware GPU extensions.
    - Support optional `--screenshot <path>` (or `MOLDURA_SCREENSHOT_PATH`) to capture the rendered framebuffer via `gl.read_pixels` and save a PNG for automated visual tests (`016`).
