@@ -1,0 +1,2 @@
+SUBSYSTEM=="drm", GROUP="video", MODE="0660"
+SUBSYSTEM=="input", GROUP="input", MODE="0660"

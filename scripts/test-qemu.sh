@@ -235,7 +235,7 @@ PY
 serial_exec() {
     _cmd="$1"
     python3 - "$SERIAL_SOCK" "$SERIAL_LOG" "$_cmd" <<'PY'
-import socket, sys, time
+import re, socket, sys, time
 
 sock_path, log_path, cmd = sys.argv[1], sys.argv[2], sys.argv[3]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -244,10 +244,11 @@ s.connect(sock_path)
 marker = "__MOLDURA_END__"
 s.sendall(b"\n")
 time.sleep(0.2)
-full = f"{cmd}; echo {marker}:$?\n".encode("utf-8")
+full = f"echo __MOLDURA_BEGIN__; {cmd}; echo {marker}:$?\n".encode("utf-8")
 s.sendall(full)
 
 buf = b""
+end_re = re.compile(rb"__MOLDURA_END__:(\d+)\r?\n")
 deadline = time.monotonic() + 15.0
 with open(log_path, "ab") as logf:
     while time.monotonic() < deadline:
@@ -257,7 +258,7 @@ with open(log_path, "ab") as logf:
                 logf.write(chunk)
                 logf.flush()
                 buf += chunk
-                if marker.encode("utf-8") in buf and b"\n" in buf.split(marker.encode("utf-8"))[-1]:
+                if end_re.search(buf):
                     break
         except socket.timeout:
             pass
@@ -267,16 +268,15 @@ lines = [l.rstrip("\r") for l in text.splitlines()]
 rc = 1
 out = []
 capture = False
+end_line_re = re.compile(r"^__MOLDURA_END__:(\d+)$")
 for line in lines:
-    if marker in line and not line.endswith(f"{marker}:$?"):
-        try:
-            rc = int(line.split(f"{marker}:")[-1].strip())
-        except ValueError:
-            rc = 1
+    m = end_line_re.match(line.strip())
+    if m:
+        rc = int(m.group(1))
         break
     if capture:
         out.append(line)
-    elif cmd in line:
+    elif line.strip() == "__MOLDURA_BEGIN__":
         capture = True
 print("\n".join(out))
 sys.exit(rc)
@@ -322,10 +322,21 @@ printf '%s\n' "$MOUNTS" | grep -q ' on / type squashfs (.*ro' || fail "/ is not 
 printf '%s\n' "$MOUNTS" | grep -q ' on /data type ext4 (.*rw' || fail "/data is not mounted rw ext4"
 printf '%s\n' "$MOUNTS" | grep -q ' on /boot type vfat (.*ro' || fail "/boot is not mounted ro vfat"
 
-serial_exec 'ps -eo user,comm | grep -q "^moldura-display moldura-display"' \
+DISP_UID="$(serial_exec 'id -u moldura-display')"
+# shellcheck disable=SC2016
+serial_exec 'awk "/^Uid:/ {print \$2}" "/proc/$(cat /run/moldura/display.pid)/status"' | grep -qx "$DISP_UID" \
     || fail "moldura-display is not running as user moldura-display"
-serial_exec 'ps -eo user,comm | grep -q "^moldura-web moldura-web"' \
+# shellcheck disable=SC2016
+serial_exec 'grep -qx "moldura-display" "/proc/$(cat /run/moldura/display.pid)/comm"' \
+    || fail "display.pid is not moldura-display"
+
+WEB_UID="$(serial_exec 'id -u moldura-web')"
+# shellcheck disable=SC2016
+serial_exec 'awk "/^Uid:/ {print \$2}" "/proc/$(cat /run/moldura/web.pid)/status"' | grep -qx "$WEB_UID" \
     || fail "moldura-web is not running as user moldura-web"
+# shellcheck disable=SC2016
+serial_exec 'grep -qx "moldura-web" "/proc/$(cat /run/moldura/web.pid)/comm"' \
+    || fail "web.pid is not moldura-web"
 
 NET_JSON="$(serial_exec 'cat /run/moldura/network.json')"
 printf '%s' "$NET_JSON" | jq -e '.state == "connected" and (.ip | length > 0)' >/dev/null \
@@ -340,7 +351,7 @@ qmp_screendump "$SHOTS_DIR/01-empty-state.png"
 
 log "Uploading test photo and verifying live reload..."
 ffmpeg -y -v error -f lavfi -i color=c=steelblue:s=800x480 -frames:v 1 "$TMP_ROOT/test-photo.jpg"
-curl -sf -F "file=@$TMP_ROOT/test-photo.jpg" "http://127.0.0.1:${HTTP_PORT}/api/photos" >/dev/null \
+curl -sf -F "files=@$TMP_ROOT/test-photo.jpg" "http://127.0.0.1:${HTTP_PORT}/api/photos" | jq -e '.uploaded | length >= 1' >/dev/null \
     || fail "Photo upload failed"
 
 PHOTO_COUNT="$(curl -sf "http://127.0.0.1:${HTTP_PORT}/api/photos" | jq 'length')"
@@ -435,7 +446,7 @@ with open(path, "r+b") as f:
     # GPT header is at LBA 1 (512 bytes)
     f.seek(512)
     hdr = f.read(92)
-    sig, _, _, _, _, _, _, _, part_lba, num_parts, part_sz = struct.unpack("<8sIIIIQQQQII", hdr[:80])
+    sig, _, _, _, _, _, _, _, _, _, part_lba, num_parts, part_sz = struct.unpack("<8s4I4Q16sQII", hdr[:88])
     assert sig == b"EFI PART", f"Invalid GPT signature: {sig}"
     # Partition 6 (index 5) is MOLDURA_DATA
     f.seek(part_lba * 512 + 5 * part_sz)

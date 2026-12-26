@@ -121,6 +121,8 @@ setup_data_dirs() {
 
 start() {
 	mkdir -p "$DATA_DIR" "$RUN_DIR"
+	chgrp moldura "$RUN_DIR" 2>/dev/null || true
+	chmod 2775 "$RUN_DIR" 2>/dev/null || true
 
 	if ! DEV=$(resolve_data_dev); then
 		log_msg "no MOLDURA_DATA device found"

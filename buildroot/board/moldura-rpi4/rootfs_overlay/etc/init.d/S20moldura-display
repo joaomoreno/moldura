@@ -57,7 +57,7 @@ supervise() {
 		if [ "${MOLDURA_DISPLAY_RUN_AS_ROOT:-0}" = "1" ]; then
 			"$BIN" >> "$LOG_FILE" 2>&1 &
 		else
-			chpst -u moldura-display:moldura:video:input "$BIN" >> "$LOG_FILE" 2>&1 &
+			su -p -s /bin/sh -c "exec \"$BIN\"" moldura-display >> "$LOG_FILE" 2>&1 &
 		fi
 		_child_pid=$!
 		echo "$_child_pid" > "$CHILD_PIDFILE"
@@ -115,6 +115,8 @@ supervise() {
 
 start() {
 	mkdir -p "$RUN_DIR"
+	chgrp moldura "$RUN_DIR" 2>/dev/null || true
+	chmod 2775 "$RUN_DIR" 2>/dev/null || true
 	if [ -f "$SUPERVISOR_PIDFILE" ] && kill -0 "$(cat "$SUPERVISOR_PIDFILE" 2>/dev/null)" 2>/dev/null; then
 		return 0
 	fi

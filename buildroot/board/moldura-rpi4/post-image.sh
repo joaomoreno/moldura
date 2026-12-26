@@ -12,11 +12,12 @@ cp -f "${BOARD_DIR}/moldura-cfg/"* "${BINARIES_DIR}/moldura-cfg/"
 cp -f "${BOARD_DIR}/config.txt" "${BINARIES_DIR}/config.txt"
 cp -f "${BOARD_DIR}/cmdline.txt" "${BINARIES_DIR}/cmdline.txt"
 
+EMPTY_ROOT="$(mktemp -d)"
 rm -rf "${GENIMAGE_TMP}"
-trap 'rm -rf "${GENIMAGE_TMP}"' EXIT
+trap 'rm -rf "${GENIMAGE_TMP}" "${EMPTY_ROOT}"' EXIT
 
 genimage \
-	--rootpath "${TARGET_DIR}" \
+	--rootpath "${EMPTY_ROOT}" \
 	--tmppath "${GENIMAGE_TMP}" \
 	--inputpath "${BINARIES_DIR}" \
 	--outputpath "${BINARIES_DIR}" \

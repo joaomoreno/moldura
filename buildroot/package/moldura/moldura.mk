@@ -7,6 +7,7 @@
 MOLDURA_VERSION = 0.1.0
 MOLDURA_SITE = $(BR2_EXTERNAL_MOLDURA_PATH)/..
 MOLDURA_SITE_METHOD = local
+MOLDURA_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/output --exclude=/buildroot-src --exclude=/target --exclude=/test-artifacts --exclude=/tests/visual/node_modules
 MOLDURA_LICENSE = MIT
 
 MOLDURA_DEPENDENCIES = libdrm mesa3d
@@ -28,27 +29,51 @@ define MOLDURA_BUILD_CMDS
 		exit 1; \
 	fi
 	cd $(@D) && \
-	$(TARGET_MAKE_ENV) \
-		$(TARGET_CONFIGURE_OPTS) \
-		$(PKG_CARGO_ENV) \
-		$(MOLDURA_CARGO_ENV) \
-		cargo build \
-			--offline \
-			--release \
-			--manifest-path Cargo.toml \
-			--locked \
-			-p moldura-display --no-default-features --features drm-backend
-	cd $(@D) && \
-	$(TARGET_MAKE_ENV) \
-		$(TARGET_CONFIGURE_OPTS) \
-		$(PKG_CARGO_ENV) \
-		$(MOLDURA_CARGO_ENV) \
-		cargo build \
-			--offline \
-			--release \
-			--manifest-path Cargo.toml \
-			--locked \
-			-p moldura-web
+	if [ -d "$(@D)/vendor" ]; then \
+		$(TARGET_MAKE_ENV) \
+			$(TARGET_CONFIGURE_OPTS) \
+			$(PKG_CARGO_ENV) \
+			$(MOLDURA_CARGO_ENV) \
+			cargo build \
+				--offline \
+				--release \
+				--manifest-path Cargo.toml \
+				--locked \
+				-p moldura-display --no-default-features --features drm-backend && \
+		$(TARGET_MAKE_ENV) \
+			$(TARGET_CONFIGURE_OPTS) \
+			$(PKG_CARGO_ENV) \
+			$(MOLDURA_CARGO_ENV) \
+			cargo build \
+				--offline \
+				--release \
+				--manifest-path Cargo.toml \
+				--locked \
+				-p moldura-web; \
+	else \
+		$(TARGET_MAKE_ENV) \
+			$(TARGET_CONFIGURE_OPTS) \
+			$(PKG_CARGO_ENV) \
+			CARGO_HOME="$(or $(BR2_DL_DIR),$(@D)/.cargo-home)/cargo-home" \
+			CARGO_NET_OFFLINE=false \
+			$(MOLDURA_CARGO_ENV) \
+			cargo build \
+				--release \
+				--manifest-path Cargo.toml \
+				--locked \
+				-p moldura-display --no-default-features --features drm-backend && \
+		$(TARGET_MAKE_ENV) \
+			$(TARGET_CONFIGURE_OPTS) \
+			$(PKG_CARGO_ENV) \
+			CARGO_HOME="$(or $(BR2_DL_DIR),$(@D)/.cargo-home)/cargo-home" \
+			CARGO_NET_OFFLINE=false \
+			$(MOLDURA_CARGO_ENV) \
+			cargo build \
+				--release \
+				--manifest-path Cargo.toml \
+				--locked \
+				-p moldura-web; \
+	fi
 endef
 
 define MOLDURA_INSTALL_TARGET_CMDS

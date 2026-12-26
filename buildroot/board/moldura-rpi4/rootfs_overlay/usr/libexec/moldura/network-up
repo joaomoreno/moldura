@@ -62,14 +62,21 @@ try_ethernet() {
 	ip link set eth0 up >/dev/null 2>&1 || true
 	# Brief settle for PHY carrier detection (non-blocking feel, max ~1s)
 	_tries=0
-	while [ "$_tries" -lt 5 ]; do
-		_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || printf '0')
-		[ "$_carrier" = "1" ] && break
+	_carrier=""
+	while [ "$_tries" -lt 10 ]; do
+		if [ -r /sys/class/net/eth0/carrier ]; then
+			_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || printf '')
+			[ "$_carrier" = "1" ] && break
+		fi
 		sleep 0.2 2>/dev/null || sleep 1
 		_tries=$((_tries + 1))
 	done
-	_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || printf '0')
-	[ "$_carrier" = "1" ] || return 1
+	if [ -r /sys/class/net/eth0/carrier ]; then
+		_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || printf '')
+	fi
+	if [ "$_carrier" = "0" ] && ! ip link show dev eth0 2>/dev/null | grep -q 'LOWER_UP'; then
+		return 1
+	fi
 
 	write_network_json "connecting" "eth0" "" ""
 	if udhcpc -i eth0 -n -q -t 5 -T 2 >/dev/null 2>&1; then
