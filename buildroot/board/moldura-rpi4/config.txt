@@ -1,0 +1,21 @@
+# Moldura Raspberry Pi 4 boot configuration
+arm_64bit=1
+kernel=kernel8.img
+
+# Fast boot
+disable_splash=1
+boot_delay=0
+
+# Graphics (VC4/V3D KMS + CMA budget for GLES textures)
+dtoverlay=vc4-kms-v3d,cma-256
+
+# Disable Bluetooth to save boot time and power
+dtoverlay=disable-bt
+
+# Uncomment for official Raspberry Pi 7-inch DSI touchscreen:
+# dtoverlay=vc4-kms-dsi-7inch
+
+# Uncomment to force HDMI output even if no monitor is detected at boot:
+# hdmi_force_hotplug=1
+# hdmi_group=1
+# hdmi_mode=16
