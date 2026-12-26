@@ -1,0 +1,14 @@
+config BR2_PACKAGE_MOLDURA
+	bool "moldura"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	depends on BR2_PACKAGE_LIBDRM
+	depends on BR2_PACKAGE_MESA3D
+	depends on BR2_PACKAGE_MESA3D_OPENGL_EGL
+	depends on BR2_PACKAGE_MESA3D_OPENGL_ES
+	help
+	  Moldura digital photo frame display and web server binaries
+	  (moldura-display with DRM/KMS/GLES backend and moldura-web).
+
+comment "moldura needs libdrm and mesa3d with EGL and OpenGL ES"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	depends on !BR2_PACKAGE_LIBDRM || !BR2_PACKAGE_MESA3D || !BR2_PACKAGE_MESA3D_OPENGL_EGL || !BR2_PACKAGE_MESA3D_OPENGL_ES
