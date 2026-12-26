@@ -1,0 +1,147 @@
+#!/bin/sh
+set -u
+
+CONF_LIB="/usr/lib/moldura/conf.sh"
+NETWORK_UP="/usr/libexec/moldura/network-up"
+DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
+RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
+BIN="/usr/bin/moldura-web"
+LOG_FILE="/tmp/moldura-web.log"
+MAX_LOG_BYTES=1048576
+SUPERVISOR_PIDFILE="${RUN_DIR}/web-supervisor.pid"
+CHILD_PIDFILE="${RUN_DIR}/web.pid"
+
+truncate_log_if_needed() {
+	if [ -f "$LOG_FILE" ]; then
+		_size=$(wc -c < "$LOG_FILE" 2>/dev/null || printf '0')
+		if [ "$_size" -gt "$MAX_LOG_BYTES" ]; then
+			: > "$LOG_FILE"
+		fi
+	fi
+}
+
+log_msg() {
+	printf '%s S40moldura-network-web: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf 'boot')" "$1" >> "$LOG_FILE"
+}
+
+set_oom_score() {
+	_pid="$1"
+	_score="$2"
+	if [ -w "/proc/${_pid}/oom_score_adj" ]; then
+		printf '%s\n' "$_score" > "/proc/${_pid}/oom_score_adj" 2>/dev/null || true
+	fi
+}
+
+wait_for_data_ok() {
+	_status_file="${RUN_DIR}/data-status"
+	while :; do
+		if [ -r "$_status_file" ]; then
+			_st=$(cat "$_status_file" 2>/dev/null || true)
+			if [ "$_st" = "ok" ]; then
+				return 0
+			fi
+		fi
+		sleep 1
+	done
+}
+
+supervise() {
+	echo $$ > "$SUPERVISOR_PIDFILE"
+	trap 'rm -f "$SUPERVISOR_PIDFILE" "$CHILD_PIDFILE"; exit 0' INT TERM
+
+	wait_for_data_ok
+
+	if [ ! -x "$BIN" ]; then
+		log_msg "binary $BIN not found or not executable"
+		rm -f "$SUPERVISOR_PIDFILE"
+		return 0
+	fi
+
+	_backoff=1
+	while :; do
+		truncate_log_if_needed
+		_spawn_ts=$(date +%s)
+
+		chpst -u moldura-web:moldura nice -n 10 "$BIN" >> "$LOG_FILE" 2>&1 &
+		_child_pid=$!
+		echo "$_child_pid" > "$CHILD_PIDFILE"
+		set_oom_score "$_child_pid" 500
+
+		wait "$_child_pid" 2>/dev/null || true
+		rm -f "$CHILD_PIDFILE"
+
+		_end_ts=$(date +%s)
+		_ran=$((_end_ts - _spawn_ts))
+		if [ "$_ran" -ge 30 ]; then
+			_backoff=1
+		fi
+
+		log_msg "moldura-web exited after ${_ran}s; restarting in ${_backoff}s"
+		sleep "$_backoff"
+		_backoff=$((_backoff * 2))
+		if [ "$_backoff" -gt 10 ]; then
+			_backoff=10
+		fi
+	done
+}
+
+start() {
+	mkdir -p "$RUN_DIR"
+	if [ -f "$SUPERVISOR_PIDFILE" ] && kill -0 "$(cat "$SUPERVISOR_PIDFILE" 2>/dev/null)" 2>/dev/null; then
+		return 0
+	fi
+
+	if [ -x "$NETWORK_UP" ]; then
+		"$NETWORK_UP" >/tmp/network-up.log 2>&1 &
+	fi
+
+	if [ -r "$CONF_LIB" ]; then
+		# shellcheck disable=SC1090
+		. "$CONF_LIB"
+		load_moldura_conf
+	else
+		MOLDURA_HOSTNAME="${MOLDURA_HOSTNAME:-moldura}"
+		export MOLDURA_HOSTNAME
+	fi
+
+	MOLDURA_DATA_DIR="$DATA_DIR"
+	MOLDURA_RUN_DIR="$RUN_DIR"
+	MOLDURA_HTTP_PORT="${MOLDURA_HTTP_PORT:-80}"
+	export MOLDURA_DATA_DIR MOLDURA_RUN_DIR MOLDURA_HTTP_PORT
+
+	supervise &
+}
+
+stop() {
+	if [ -f "$SUPERVISOR_PIDFILE" ]; then
+		_spid=$(cat "$SUPERVISOR_PIDFILE" 2>/dev/null || true)
+		if [ -n "$_spid" ]; then
+			kill "$_spid" 2>/dev/null || true
+		fi
+		rm -f "$SUPERVISOR_PIDFILE"
+	fi
+	if [ -f "$CHILD_PIDFILE" ]; then
+		_cpid=$(cat "$CHILD_PIDFILE" 2>/dev/null || true)
+		if [ -n "$_cpid" ]; then
+			kill "$_cpid" 2>/dev/null || true
+		fi
+		rm -f "$CHILD_PIDFILE"
+	fi
+}
+
+case "${1:-start}" in
+	start)
+		start
+		;;
+	stop)
+		stop
+		;;
+	restart|reload)
+		stop
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}" >&2
+		exit 1
+		;;
+esac

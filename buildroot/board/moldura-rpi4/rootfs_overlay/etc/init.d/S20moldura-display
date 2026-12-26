@@ -1,0 +1,177 @@
+#!/bin/sh
+set -u
+
+CONF_LIB="/usr/lib/moldura/conf.sh"
+DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
+RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
+BIN="/usr/bin/moldura-display"
+LOG_FILE="/tmp/moldura-display.log"
+MAX_LOG_BYTES=1048576
+HEARTBEAT_TIMEOUT=30
+SUPERVISOR_PIDFILE="${RUN_DIR}/display-supervisor.pid"
+CHILD_PIDFILE="${RUN_DIR}/display.pid"
+
+truncate_log_if_needed() {
+	if [ -f "$LOG_FILE" ]; then
+		_size=$(wc -c < "$LOG_FILE" 2>/dev/null || printf '0')
+		if [ "$_size" -gt "$MAX_LOG_BYTES" ]; then
+			: > "$LOG_FILE"
+		fi
+	fi
+}
+
+log_msg() {
+	printf '%s S20moldura-display: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf 'boot')" "$1" >> "$LOG_FILE"
+}
+
+setup_backlight_perms() {
+	for _bl in /sys/class/backlight/*/brightness; do
+		if [ -e "$_bl" ]; then
+			chgrp video "$_bl" 2>/dev/null || true
+			chmod g+w "$_bl" 2>/dev/null || true
+		fi
+	done
+}
+
+set_oom_score() {
+	_pid="$1"
+	_score="$2"
+	if [ -w "/proc/${_pid}/oom_score_adj" ]; then
+		printf '%s\n' "$_score" > "/proc/${_pid}/oom_score_adj" 2>/dev/null || true
+	fi
+}
+
+supervise() {
+	echo $$ > "$SUPERVISOR_PIDFILE"
+	trap 'rm -f "$SUPERVISOR_PIDFILE" "$CHILD_PIDFILE"; exit 0' INT TERM
+
+	_backoff=1
+	while :; do
+		truncate_log_if_needed
+		rm -f "${RUN_DIR}/display.heartbeat"
+
+		_spawn_ts=$(date +%s)
+
+		# Documented fallback: if non-root DRM master fails on a board/driver,
+		# set MOLDURA_DISPLAY_RUN_AS_ROOT=1 in the environment to run as root.
+		if [ "${MOLDURA_DISPLAY_RUN_AS_ROOT:-0}" = "1" ]; then
+			"$BIN" >> "$LOG_FILE" 2>&1 &
+		else
+			chpst -u moldura-display:moldura:video:input "$BIN" >> "$LOG_FILE" 2>&1 &
+		fi
+		_child_pid=$!
+		echo "$_child_pid" > "$CHILD_PIDFILE"
+		set_oom_score "$_child_pid" -900
+
+		_hb_file="${RUN_DIR}/display.heartbeat"
+		while kill -0 "$_child_pid" 2>/dev/null; do
+			sleep 5
+			kill -0 "$_child_pid" 2>/dev/null || break
+
+			_now=$(date +%s)
+			if [ "$_now" -lt "$_spawn_ts" ]; then
+				# Backwards clock jump (e.g. NTP step); treat as fresh.
+				_spawn_ts="$_now"
+				continue
+			fi
+
+			_spawn_age=$((_now - _spawn_ts))
+			if [ -e "$_hb_file" ]; then
+				_hb_ts=$(stat -c %Y "$_hb_file" 2>/dev/null || printf '%s' "$_now")
+				if [ "$_now" -lt "$_hb_ts" ]; then
+					# Backwards clock jump; treat heartbeat as fresh.
+					continue
+				fi
+				_hb_age=$((_now - _hb_ts))
+				if [ "$_hb_age" -gt "$HEARTBEAT_TIMEOUT" ] && [ "$_spawn_age" -gt "$HEARTBEAT_TIMEOUT" ]; then
+					log_msg "display heartbeat stale (${_hb_age}s > ${HEARTBEAT_TIMEOUT}s); killing PID $_child_pid"
+					kill -9 "$_child_pid" 2>/dev/null || true
+					break
+				fi
+			elif [ "$_spawn_age" -gt "$HEARTBEAT_TIMEOUT" ]; then
+				log_msg "display heartbeat missing after ${_spawn_age}s; killing PID $_child_pid"
+				kill -9 "$_child_pid" 2>/dev/null || true
+				break
+			fi
+		done
+
+		wait "$_child_pid" 2>/dev/null || true
+		rm -f "$CHILD_PIDFILE"
+
+		_end_ts=$(date +%s)
+		_ran=$((_end_ts - _spawn_ts))
+		if [ "$_ran" -ge 30 ]; then
+			_backoff=1
+		fi
+
+		log_msg "moldura-display exited after ${_ran}s; restarting in ${_backoff}s"
+		sleep "$_backoff"
+		_backoff=$((_backoff * 2))
+		if [ "$_backoff" -gt 10 ]; then
+			_backoff=10
+		fi
+	done
+}
+
+start() {
+	mkdir -p "$RUN_DIR"
+	if [ -f "$SUPERVISOR_PIDFILE" ] && kill -0 "$(cat "$SUPERVISOR_PIDFILE" 2>/dev/null)" 2>/dev/null; then
+		return 0
+	fi
+
+	if [ -r "$CONF_LIB" ]; then
+		# shellcheck disable=SC1090
+		. "$CONF_LIB"
+		load_moldura_conf
+	else
+		MOLDURA_ROTATION="${MOLDURA_ROTATION:-0}"
+		export MOLDURA_ROTATION
+	fi
+
+	MOLDURA_DATA_DIR="$DATA_DIR"
+	MOLDURA_RUN_DIR="$RUN_DIR"
+	export MOLDURA_DATA_DIR MOLDURA_RUN_DIR
+
+	setup_backlight_perms
+
+	if [ ! -x "$BIN" ]; then
+		log_msg "binary $BIN not found or not executable"
+		return 0
+	fi
+
+	supervise &
+}
+
+stop() {
+	if [ -f "$SUPERVISOR_PIDFILE" ]; then
+		_spid=$(cat "$SUPERVISOR_PIDFILE" 2>/dev/null || true)
+		if [ -n "$_spid" ]; then
+			kill "$_spid" 2>/dev/null || true
+		fi
+		rm -f "$SUPERVISOR_PIDFILE"
+	fi
+	if [ -f "$CHILD_PIDFILE" ]; then
+		_cpid=$(cat "$CHILD_PIDFILE" 2>/dev/null || true)
+		if [ -n "$_cpid" ]; then
+			kill "$_cpid" 2>/dev/null || true
+		fi
+		rm -f "$CHILD_PIDFILE"
+	fi
+}
+
+case "${1:-start}" in
+	start)
+		start
+		;;
+	stop)
+		stop
+		;;
+	restart|reload)
+		stop
+		start
+		;;
+	*)
+		echo "Usage: $0 {start|stop|restart}" >&2
+		exit 1
+		;;
+esac
