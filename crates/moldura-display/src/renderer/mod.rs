@@ -218,6 +218,14 @@ impl Renderer {
         self.textures.has_pending_uploads()
     }
 
+    /// Pre-decodes upcoming slideshow photos in the background before they appear.
+    pub fn prefetch(&mut self, photos: &[PhotoMeta]) {
+        for photo in photos {
+            let path = self.paths.photo_path(&photo.filename);
+            self.textures.prefetch(&photo.id, TextureKind::Full, path);
+        }
+    }
+
     unsafe fn render_slideshow(
         &mut self,
         current: &PhotoMeta,
@@ -237,13 +245,20 @@ impl Renderer {
                 self.draw_photo_fit(neighbor, neighbor_offset, 1.0);
             }
         } else {
-            self.draw_photo_fit(current, 0.0, 1.0);
             let t = crossfade_t.clamp(0.0, 1.0);
             if t > 0.0 {
                 if let Some(next_photo) = next {
+                    // Exact linear crossfade: (1 - t) * current + t * next
+                    // over the cleared black background using additive second pass.
+                    self.draw_photo_fit(current, 0.0, 1.0 - t);
+                    self.gl.blend_func(glow::SRC_ALPHA, glow::ONE);
                     self.draw_photo_fit(next_photo, 0.0, t);
+                    self.gl
+                        .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                    return;
                 }
             }
+            self.draw_photo_fit(current, 0.0, 1.0);
         }
     }
 
@@ -270,47 +285,73 @@ impl Renderer {
 
     unsafe fn render_gallery(&mut self, visible: &[GalleryTile], scroll_y: f32) {
         let sh = self.screen_h as f32;
+        let mut border_verts = Vec::with_capacity(visible.len() * 12);
+        let mut placeholder_verts = Vec::new();
+        let mut ready_tiles: Vec<(glow::Texture, f32, f32, f32)> =
+            Vec::with_capacity(visible.len());
+
         for tile in visible {
             let screen_y = tile.y - scroll_y;
+            let path = self.paths.thumb_path(&tile.photo.filename);
             if screen_y + tile.size < 0.0 || screen_y > sh {
+                // Pre-decode margin rows just above/below the viewport before they scroll in.
+                self.textures
+                    .prefetch(&tile.photo.id, TextureKind::Thumb, path);
                 continue;
             }
 
-            // Subtle dark frame border behind each tile.
-            self.draw_solid_quad(
+            push_solid_quad_verts(
+                &mut border_verts,
                 tile.x - 1.0,
                 screen_y - 1.0,
                 tile.size + 2.0,
                 tile.size + 2.0,
-                [0.16, 0.16, 0.18, 1.0],
             );
 
-            let path = self.paths.thumb_path(&tile.photo.filename);
             match self
                 .textures
                 .request(&tile.photo.id, TextureKind::Thumb, path)
             {
                 TextureLookup::Ready { texture, .. } => {
-                    self.draw_textured_quad(
-                        texture,
-                        tile.x,
-                        screen_y,
-                        tile.size,
-                        tile.size,
-                        (0.0, 0.0, 1.0, 1.0),
-                        [1.0, 1.0, 1.0, 1.0],
-                    );
+                    ready_tiles.push((texture, tile.x, screen_y, tile.size));
                 }
                 TextureLookup::Loading | TextureLookup::Failed => {
-                    // Neutral placeholder tile for loading or missing/corrupt thumbnails.
-                    self.draw_solid_quad(
+                    push_solid_quad_verts(
+                        &mut placeholder_verts,
                         tile.x,
                         screen_y,
                         tile.size,
                         tile.size,
-                        [0.12, 0.12, 0.14, 1.0],
                     );
                 }
+            }
+        }
+
+        if !border_verts.is_empty() {
+            self.draw_solid_verts(&border_verts, [0.16, 0.16, 0.18, 1.0]);
+        }
+        if !placeholder_verts.is_empty() {
+            self.draw_solid_verts(&placeholder_verts, [0.12, 0.12, 0.14, 1.0]);
+        }
+        if !ready_tiles.is_empty() {
+            self.begin_textured_batch([1.0, 1.0, 1.0, 1.0]);
+            for (texture, x, y, size) in ready_tiles {
+                #[rustfmt::skip]
+                let verts: [f32; 24] = [
+                    x,        y,        0.0, 0.0,
+                    x + size, y,        1.0, 0.0,
+                    x + size, y + size, 1.0, 1.0,
+                    x,        y,        0.0, 0.0,
+                    x + size, y + size, 1.0, 1.0,
+                    x,        y + size, 0.0, 1.0,
+                ];
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                self.gl.buffer_data_u8_slice(
+                    glow::ARRAY_BUFFER,
+                    f32_slice_as_u8(&verts),
+                    glow::STREAM_DRAW,
+                );
+                self.gl.draw_arrays(glow::TRIANGLES, 0, 6);
             }
         }
     }
@@ -458,7 +499,10 @@ impl Renderer {
             x + w, y + h,
             x,     y + h,
         ];
+        self.draw_solid_verts(&verts, color);
+    }
 
+    unsafe fn draw_solid_verts(&self, verts: &[f32], color: [f32; 4]) {
         if let Some(vao) = self.vao {
             self.gl.bind_vertex_array(Some(vao));
         }
@@ -479,14 +523,43 @@ impl Renderer {
         self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
         self.gl.buffer_data_u8_slice(
             glow::ARRAY_BUFFER,
-            f32_slice_as_u8(&verts),
+            f32_slice_as_u8(verts),
             glow::STREAM_DRAW,
         );
         self.gl.enable_vertex_attrib_array(0);
         self.gl
             .vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 8, 0);
         self.gl.disable_vertex_attrib_array(1);
-        self.gl.draw_arrays(glow::TRIANGLES, 0, 6);
+        self.gl
+            .draw_arrays(glow::TRIANGLES, 0, (verts.len() / 2) as i32);
+    }
+
+    unsafe fn begin_textured_batch(&self, color: [f32; 4]) {
+        if let Some(vao) = self.vao {
+            self.gl.bind_vertex_array(Some(vao));
+        }
+        self.gl.use_program(Some(self.textured.program));
+        self.gl.uniform_2_f32(
+            Some(&self.textured.u_viewport),
+            self.screen_w as f32,
+            self.screen_h as f32,
+        );
+        self.gl.uniform_4_f32(
+            Some(&self.textured.u_color),
+            color[0],
+            color[1],
+            color[2],
+            color[3],
+        );
+        self.gl.active_texture(glow::TEXTURE0);
+        self.gl.uniform_1_i32(Some(&self.textured.u_tex), 0);
+        self.gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+        self.gl.enable_vertex_attrib_array(0);
+        self.gl
+            .vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, 16, 0);
+        self.gl.enable_vertex_attrib_array(1);
+        self.gl
+            .vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -574,6 +647,18 @@ impl Renderer {
             .vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
         self.gl.draw_arrays(glow::TRIANGLES, 0, vertex_count);
     }
+}
+
+fn push_solid_quad_verts(out: &mut Vec<f32>, x: f32, y: f32, w: f32, h: f32) {
+    #[rustfmt::skip]
+    out.extend_from_slice(&[
+        x,     y,
+        x + w, y,
+        x + w, y + h,
+        x,     y,
+        x + w, y + h,
+        x,     y + h,
+    ]);
 }
 
 impl Drop for Renderer {

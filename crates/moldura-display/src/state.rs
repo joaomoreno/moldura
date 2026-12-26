@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use moldura_core::{
     AppConfig, DataStatus, DisplayInfo, NetworkState, NetworkStatus, PhotoId, PhotoMeta, SortOrder,
@@ -462,6 +463,42 @@ impl AppState {
                     || self.scroll_y > self.gallery_layout.max_scroll_y
             }
         }
+    }
+
+    /// Returns upcoming slideshow photos (`next`, `prev`) to pre-decode during idle dwell time.
+    pub fn prefetch_photos(&self) -> Vec<PhotoMeta> {
+        if self.mode != UiMode::Slideshow || self.photos.len() <= 1 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(2);
+        if let Some(idx) = self.peek_index(SwipeDirection::Next) {
+            if let Some(photo) = self.photos.get(idx) {
+                out.push(photo.clone());
+            }
+        }
+        if let Some(idx) = self.peek_index(SwipeDirection::Prev) {
+            if let Some(photo) = self.photos.get(idx) {
+                if !out.iter().any(|p| p.id == photo.id) {
+                    out.push(photo.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Returns remaining dwell duration until the next automatic slideshow crossfade begins.
+    pub fn time_until_next_transition(&self) -> Option<Duration> {
+        if self.screen_off
+            || self.mode != UiMode::Slideshow
+            || self.photos.len() <= 1
+            || self.is_animating()
+            || self.is_dragging
+        {
+            return None;
+        }
+        let interval = self.config.slideshow_interval_secs.max(1) as f32;
+        let remaining = (interval - self.slideshow_elapsed).max(0.0);
+        Some(Duration::from_secs_f32(remaining))
     }
 
     fn screen_w(&self) -> f32 {
@@ -938,5 +975,30 @@ mod tests {
             panic!("expected gallery");
         };
         assert_eq!(scroll_y, 0.0);
+    }
+
+    #[test]
+    fn prefetch_and_transition_timer_behave_accurately() {
+        let mut state = AppState::new(test_display(), test_config());
+        assert!(state.prefetch_photos().is_empty());
+        assert!(state.time_until_next_transition().is_none());
+
+        let photos = make_photos(3);
+        state.set_photos(photos.clone());
+        let prefetch = state.prefetch_photos();
+        assert_eq!(prefetch.len(), 2);
+        assert_eq!(prefetch[0].id, photos[1].id);
+        assert_eq!(prefetch[1].id, photos[2].id);
+
+        let rem = state.time_until_next_transition().unwrap();
+        assert_eq!(rem, Duration::from_secs(5));
+        state.tick(0.1);
+        let rem_after = state.time_until_next_transition().unwrap();
+        assert!(rem_after < rem);
+
+        // Gallery mode does not schedule slideshow transitions or slideshow prefetches.
+        state.on_tap(100.0, 100.0);
+        assert!(state.prefetch_photos().is_empty());
+        assert!(state.time_until_next_transition().is_none());
     }
 }

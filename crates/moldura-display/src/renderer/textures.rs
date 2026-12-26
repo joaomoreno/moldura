@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
 use glow::HasContext;
@@ -32,14 +32,17 @@ pub struct TextureBudgetConfig {
     pub uploads_per_frame: usize,
 }
 
+const MAX_PENDING_JOBS: usize = 48;
+const DECODE_WORKERS: usize = 2;
+
 impl Default for TextureBudgetConfig {
     fn default() -> Self {
         Self {
             full_max_count: 8,
             full_max_bytes: 96 * 1024 * 1024,
-            thumb_max_count: 64,
-            thumb_max_bytes: 32 * 1024 * 1024,
-            uploads_per_frame: 2,
+            thumb_max_count: 160,
+            thumb_max_bytes: 64 * 1024 * 1024,
+            uploads_per_frame: 6,
         }
     }
 }
@@ -219,6 +222,12 @@ struct DecodeResult {
     image: Result<DecodedImage, String>,
 }
 
+#[derive(Default)]
+struct DecodeQueue {
+    jobs: VecDeque<DecodeJob>,
+    closed: bool,
+}
+
 pub struct TextureCache {
     pool: LruTexturePool<glow::Texture>,
     uploads_per_frame: usize,
@@ -226,34 +235,52 @@ pub struct TextureCache {
     in_flight: HashMap<TextureKey, u64>,
     failed: HashSet<TextureKey>,
     pending_results: VecDeque<DecodeResult>,
-    job_tx: Option<mpsc::Sender<DecodeJob>>,
+    queue: Arc<(Mutex<DecodeQueue>, Condvar)>,
     result_rx: mpsc::Receiver<DecodeResult>,
-    worker: Option<JoinHandle<()>>,
+    workers: Vec<JoinHandle<()>>,
 }
 
 impl TextureCache {
     pub fn new(config: TextureBudgetConfig) -> Self {
-        let (job_tx, job_rx) = mpsc::channel::<DecodeJob>();
+        let queue = Arc::new((Mutex::new(DecodeQueue::default()), Condvar::new()));
         let (result_tx, result_rx) = mpsc::channel::<DecodeResult>();
 
-        let worker = thread::Builder::new()
-            .name("moldura-tex-decode".to_owned())
-            .spawn(move || {
-                while let Ok(job) = job_rx.recv() {
-                    let image = decode_jpeg_rgb(&job.path);
-                    if result_tx
-                        .send(DecodeResult {
-                            key: job.key,
-                            generation: job.generation,
-                            image,
-                        })
-                        .is_err()
-                    {
-                        break;
+        let mut workers = Vec::with_capacity(DECODE_WORKERS);
+        for idx in 0..DECODE_WORKERS {
+            let q = Arc::clone(&queue);
+            let tx = result_tx.clone();
+            let handle = thread::Builder::new()
+                .name(format!("moldura-tex-decode-{idx}"))
+                .spawn(move || loop {
+                    let job = {
+                        let (lock, cvar) = &*q;
+                        let mut guard = lock.lock().expect("decode queue poisoned");
+                        while guard.jobs.is_empty() && !guard.closed {
+                            guard = cvar.wait(guard).expect("decode queue poisoned");
+                        }
+                        if guard.closed {
+                            return;
+                        }
+                        // LIFO: decode the most recently requested (currently visible) tile first.
+                        guard.jobs.pop_back()
+                    };
+                    if let Some(job) = job {
+                        let image = decode_jpeg_rgb(&job.path);
+                        if tx
+                            .send(DecodeResult {
+                                key: job.key,
+                                generation: job.generation,
+                                image,
+                            })
+                            .is_err()
+                        {
+                            return;
+                        }
                     }
-                }
-            })
-            .expect("failed to spawn texture decode worker");
+                })
+                .expect("failed to spawn texture decode worker");
+            workers.push(handle);
+        }
 
         Self {
             pool: LruTexturePool::new(config),
@@ -262,10 +289,15 @@ impl TextureCache {
             in_flight: HashMap::new(),
             failed: HashSet::new(),
             pending_results: VecDeque::new(),
-            job_tx: Some(job_tx),
+            queue,
             result_rx,
-            worker: Some(worker),
+            workers,
         }
+    }
+
+    /// Schedules a background decode if not already cached or in flight.
+    pub fn prefetch(&mut self, id: &PhotoId, kind: TextureKind, path: PathBuf) {
+        let _ = self.request(id, kind, path);
     }
 
     /// Looks up a texture in the cache, scheduling a background decode if not yet requested.
@@ -290,13 +322,20 @@ impl TextureCache {
 
         let gen = self.generation;
         self.in_flight.insert(key.clone(), gen);
-        if let Some(tx) = &self.job_tx {
-            let _ = tx.send(DecodeJob {
-                key,
-                path,
-                generation: gen,
-            });
+
+        let (lock, cvar) = &*self.queue;
+        let mut guard = lock.lock().expect("decode queue poisoned");
+        while guard.jobs.len() >= MAX_PENDING_JOBS {
+            if let Some(dropped) = guard.jobs.pop_front() {
+                self.in_flight.remove(&dropped.key);
+            }
         }
+        guard.jobs.push_back(DecodeJob {
+            key,
+            path,
+            generation: gen,
+        });
+        cvar.notify_one();
         TextureLookup::Loading
     }
 
@@ -384,8 +423,14 @@ impl TextureCache {
 
 impl Drop for TextureCache {
     fn drop(&mut self) {
-        self.job_tx.take();
-        if let Some(handle) = self.worker.take() {
+        {
+            let (lock, cvar) = &*self.queue;
+            let mut guard = lock.lock().expect("decode queue poisoned");
+            guard.closed = true;
+            guard.jobs.clear();
+            cvar.notify_all();
+        }
+        for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
     }

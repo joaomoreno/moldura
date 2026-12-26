@@ -1,6 +1,8 @@
 #[cfg(any(feature = "desktop-backend", feature = "drm-backend", test))]
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
+#[cfg(any(feature = "desktop-backend", feature = "drm-backend"))]
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 #[cfg(any(feature = "desktop-backend", feature = "drm-backend"))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -196,6 +198,107 @@ pub fn touch_heartbeat(path: &Path) -> Result<()> {
         fs::write(path, b"")?;
     }
     Ok(())
+}
+
+#[cfg(any(feature = "desktop-backend", feature = "drm-backend"))]
+struct PerfSample {
+    frame: u64,
+    ts_ms: u64,
+    mode: &'static str,
+    crossfade_t: f32,
+    scroll_y: f32,
+    visible_tiles: usize,
+    dt_ms: f32,
+    render_ms: f32,
+    swap_ms: f32,
+    total_ms: f32,
+    pending_uploads: bool,
+}
+
+#[cfg(any(feature = "desktop-backend", feature = "drm-backend"))]
+struct PerfRecorder {
+    path: PathBuf,
+    start: Instant,
+    samples: Vec<PerfSample>,
+}
+
+#[cfg(any(feature = "desktop-backend", feature = "drm-backend"))]
+impl PerfRecorder {
+    fn from_env() -> Option<Self> {
+        let raw = std::env::var_os("MOLDURA_PERF_LOG")?;
+        if raw.is_empty() {
+            return None;
+        }
+        Some(Self {
+            path: PathBuf::from(raw),
+            start: Instant::now(),
+            samples: Vec::with_capacity(1024),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record(
+        &mut self,
+        view: &crate::state::RenderView,
+        dt_secs: f32,
+        render_ms: f32,
+        swap_ms: f32,
+        total_ms: f32,
+        pending_uploads: bool,
+    ) {
+        let (mode, crossfade_t, scroll_y, visible_tiles) = match view {
+            crate::state::RenderView::EmptyState { .. } => ("empty", 0.0, 0.0, 0),
+            crate::state::RenderView::Slideshow { crossfade_t, .. } => {
+                ("slideshow", *crossfade_t, 0.0, 0)
+            }
+            crate::state::RenderView::Gallery {
+                visible, scroll_y, ..
+            } => ("gallery", 0.0, *scroll_y, visible.len()),
+            crate::state::RenderView::ScreenOff => ("screen_off", 0.0, 0.0, 0),
+        };
+        let frame = self.samples.len() as u64 + 1;
+        let ts_ms = self.start.elapsed().as_millis() as u64;
+        self.samples.push(PerfSample {
+            frame,
+            ts_ms,
+            mode,
+            crossfade_t,
+            scroll_y,
+            visible_tiles,
+            dt_ms: dt_secs * 1000.0,
+            render_ms,
+            swap_ms,
+            total_ms,
+            pending_uploads,
+        });
+    }
+
+    fn flush(&self) {
+        if let Some(parent) = self.path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let Ok(mut file) = fs::File::create(&self.path) else {
+            warn!(path = %self.path.display(), "failed to create perf log");
+            return;
+        };
+        for s in &self.samples {
+            let _ = writeln!(
+                file,
+                "{{\"frame\":{},\"ts_ms\":{},\"mode\":\"{}\",\"crossfade_t\":{:.4},\"scroll_y\":{:.2},\"visible_tiles\":{},\"dt_ms\":{:.3},\"render_ms\":{:.3},\"swap_ms\":{:.3},\"total_ms\":{:.3},\"pending_uploads\":{}}}",
+                s.frame,
+                s.ts_ms,
+                s.mode,
+                s.crossfade_t,
+                s.scroll_y,
+                s.visible_tiles,
+                s.dt_ms,
+                s.render_ms,
+                s.swap_ms,
+                s.total_ms,
+                s.pending_uploads
+            );
+        }
+    }
 }
 
 #[cfg(any(feature = "desktop-backend", feature = "drm-backend", test))]
@@ -452,7 +555,11 @@ impl DisplayRuntime {
         } else {
             SCREEN_OFF_POLL_CAP
         };
-        next_brightness.min(next_heartbeat).min(cap)
+        let mut sleep = next_brightness.min(next_heartbeat).min(cap);
+        if let Some(next_tx) = self.state.time_until_next_transition() {
+            sleep = sleep.min(next_tx);
+        }
+        sleep
     }
 }
 
@@ -673,6 +780,7 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
     let mut runtime =
         DisplayRuntime::new(storage, display_info, Path::new(DEFAULT_SYS_BACKLIGHT_ROOT))?;
     let mut renderer = Some(create_renderer(&backend, &cfg.paths, display_info)?);
+    let mut perf = PerfRecorder::from_env();
 
     if !runtime.screen_on {
         if let Err(err) = backend.set_display_power(false) {
@@ -682,6 +790,7 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
         backend.make_current()?;
         let view = runtime.state.render_view();
         r.render(&view, runtime.software_dim_alpha);
+        r.prefetch(&runtime.state.prefetch_photos());
         if let Some(path) = cfg.screenshot_path.as_deref() {
             backend.maybe_save_screenshot(path);
         }
@@ -784,13 +893,29 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
         if runtime.screen_on && (runtime.needs_render || animating || pending_uploads) {
             if let Some(r) = renderer.as_mut() {
                 if backend.make_current().is_ok() {
+                    let frame_start = Instant::now();
                     let view = runtime.state.render_view();
                     r.render(&view, runtime.software_dim_alpha);
+                    r.prefetch(&runtime.state.prefetch_photos());
+                    let render_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
                     if let Some(path) = cfg.screenshot_path.as_deref() {
                         backend.maybe_save_screenshot(path);
                     }
+                    let swap_start = Instant::now();
                     if let Err(err) = backend.swap_buffers() {
                         warn!(error = %err, "swap_buffers failed");
+                    }
+                    let swap_ms = swap_start.elapsed().as_secs_f32() * 1000.0;
+                    if let Some(rec) = perf.as_mut() {
+                        let total_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+                        rec.record(
+                            &view,
+                            dt_secs,
+                            render_ms,
+                            swap_ms,
+                            total_ms,
+                            r.has_pending_texture_uploads(),
+                        );
                     }
                 }
             }
@@ -803,6 +928,9 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
         }
     }
 
+    if let Some(rec) = perf.as_ref() {
+        rec.flush();
+    }
     info!("moldura-display shutting down");
     drop(renderer);
     drop(backend);
