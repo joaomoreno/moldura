@@ -45,18 +45,20 @@ def send_key(dpy, keysym_name: str):
     libx11.XFlush(dpy)
 
 
-def send_tap(dpy, x: int, y: int):
+def send_tap(dpy, x: int, y: int, hold_secs: float = 0.05):
     libxtst.XTestFakeMotionEvent(dpy, -1, x, y, 0)
     libx11.XFlush(dpy)
     time.sleep(0.02)
     libxtst.XTestFakeButtonEvent(dpy, 1, 1, 0)
     libx11.XFlush(dpy)
-    time.sleep(0.05)
+    time.sleep(hold_secs)
     libxtst.XTestFakeButtonEvent(dpy, 1, 0, 0)
     libx11.XFlush(dpy)
 
 
-def send_swipe(dpy, x1: int, y1: int, x2: int, y2: int, steps: int = 12):
+def send_swipe(
+    dpy, x1: int, y1: int, x2: int, y2: int, steps: int = 12, step_secs: float = 0.015
+):
     libxtst.XTestFakeMotionEvent(dpy, -1, x1, y1, 0)
     libx11.XFlush(dpy)
     time.sleep(0.02)
@@ -67,7 +69,7 @@ def send_swipe(dpy, x1: int, y1: int, x2: int, y2: int, steps: int = 12):
         ny = int(y1 + (y2 - y1) * i / steps)
         libxtst.XTestFakeMotionEvent(dpy, -1, nx, ny, 0)
         libx11.XFlush(dpy)
-        time.sleep(0.015)
+        time.sleep(step_secs)
     libxtst.XTestFakeButtonEvent(dpy, 1, 0, 0)
     libx11.XFlush(dpy)
 
@@ -82,10 +84,20 @@ def main():
         if cmd == "key":
             send_key(dpy, sys.argv[2])
         elif cmd == "tap":
-            send_tap(dpy, int(sys.argv[2]), int(sys.argv[3]))
+            hold_secs = int(sys.argv[4]) / 1000.0 if len(sys.argv) > 4 else 0.05
+            send_tap(dpy, int(sys.argv[2]), int(sys.argv[3]), hold_secs)
         elif cmd == "swipe":
             steps = int(sys.argv[6]) if len(sys.argv) > 6 else 12
-            send_swipe(dpy, int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), steps)
+            step_secs = int(sys.argv[7]) / 1000.0 if len(sys.argv) > 7 else 0.015
+            send_swipe(
+                dpy,
+                int(sys.argv[2]),
+                int(sys.argv[3]),
+                int(sys.argv[4]),
+                int(sys.argv[5]),
+                steps,
+                step_secs,
+            )
         else:
             raise ValueError(f"Unknown command: {cmd}")
     finally:

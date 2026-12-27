@@ -17,6 +17,7 @@ use self::font::{
 use self::shaders::{ShaderDialect, SolidProgram, TexturedProgram};
 use self::status_overlay::StatusOverlayTracker;
 use self::textures::{TextureBudgetConfig, TextureCache, TextureKind, TextureLookup};
+use crate::input::{TouchEvent, TouchPhase};
 use crate::layout::GalleryTile;
 use crate::state::{MessageLevel, RenderView, StatusOverlay};
 
@@ -65,6 +66,7 @@ pub struct Renderer {
     font_texture: glow::Texture,
     textures: TextureCache,
     overlay_tracker: StatusOverlayTracker,
+    touch_overlay: TouchOverlay,
 }
 
 impl Renderer {
@@ -129,6 +131,7 @@ impl Renderer {
                 font_texture,
                 textures: TextureCache::new(budget),
                 overlay_tracker: StatusOverlayTracker::new(Instant::now()),
+                touch_overlay: TouchOverlay::default(),
             })
         }
     }
@@ -199,7 +202,32 @@ impl Renderer {
                     [0.0, 0.0, 0.0, dim],
                 );
             }
+
+            if self.touch_overlay.is_active() {
+                self.render_touch_overlay();
+            }
         }
+    }
+
+    pub fn set_show_touches(&mut self, enabled: bool) {
+        self.touch_overlay.enabled = enabled;
+        if !enabled {
+            self.touch_overlay.active.clear();
+            self.touch_overlay.ripples.clear();
+            self.touch_overlay.trail.clear();
+        }
+    }
+
+    pub fn handle_touch(&mut self, touch: TouchEvent) {
+        self.touch_overlay.handle_touch(touch);
+    }
+
+    pub fn tick_effects(&mut self, dt_secs: f32) {
+        self.touch_overlay.tick(dt_secs);
+    }
+
+    pub fn has_active_effects(&self) -> bool {
+        self.touch_overlay.is_active()
     }
 
     pub fn invalidate_photo(&mut self, id: &PhotoId) {
@@ -647,6 +675,229 @@ impl Renderer {
             .vertex_attrib_pointer_f32(1, 2, glow::FLOAT, false, 16, 8);
         self.gl.draw_arrays(glow::TRIANGLES, 0, vertex_count);
     }
+
+    unsafe fn render_touch_overlay(&self) {
+        const SEGMENTS: usize = 28;
+        let mut verts = Vec::with_capacity(SEGMENTS * 12);
+
+        for dot in &self.touch_overlay.trail {
+            let progress = (dot.age_secs / dot.max_age_secs).clamp(0.0, 1.0);
+            let alpha = (1.0 - progress) * 0.55;
+            let r = 11.0 * (1.0 - 0.65 * progress);
+            if alpha <= 0.01 || r <= 0.5 {
+                continue;
+            }
+            verts.clear();
+            push_disc_verts(&mut verts, dot.x, dot.y, r + 2.0, SEGMENTS);
+            self.draw_solid_verts(&verts, [0.0, 0.0, 0.0, alpha * 0.45]);
+
+            verts.clear();
+            push_disc_verts(&mut verts, dot.x, dot.y, r, SEGMENTS);
+            self.draw_solid_verts(&verts, [1.0, 1.0, 1.0, alpha]);
+        }
+
+        for ripple in &self.touch_overlay.ripples {
+            let progress = (ripple.age_secs / ripple.max_age_secs).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - progress).powi(2);
+            let r = ripple.start_r + (ripple.end_r - ripple.start_r) * ease;
+            let alpha = (1.0 - progress) * ripple.peak_alpha;
+            if alpha <= 0.01 {
+                continue;
+            }
+            verts.clear();
+            push_ring_verts(
+                &mut verts,
+                ripple.x,
+                ripple.y,
+                (r - 4.5).max(0.0),
+                r + 1.5,
+                SEGMENTS,
+            );
+            self.draw_solid_verts(&verts, [0.0, 0.0, 0.0, alpha * 0.45]);
+
+            verts.clear();
+            push_ring_verts(
+                &mut verts,
+                ripple.x,
+                ripple.y,
+                (r - 3.5).max(0.0),
+                r,
+                SEGMENTS,
+            );
+            self.draw_solid_verts(&verts, [0.95, 0.98, 1.0, alpha]);
+        }
+
+        for &(_, x, y) in &self.touch_overlay.active {
+            verts.clear();
+            push_ring_verts(&mut verts, x, y, 24.0, 27.0, SEGMENTS);
+            self.draw_solid_verts(&verts, [0.0, 0.0, 0.0, 0.50]);
+
+            verts.clear();
+            push_ring_verts(&mut verts, x, y, 19.5, 24.0, SEGMENTS);
+            self.draw_solid_verts(&verts, [1.0, 1.0, 1.0, 0.96]);
+
+            verts.clear();
+            push_disc_verts(&mut verts, x, y, 19.5, SEGMENTS);
+            self.draw_solid_verts(&verts, [0.22, 0.62, 1.0, 0.45]);
+
+            verts.clear();
+            push_disc_verts(&mut verts, x, y, 4.5, SEGMENTS);
+            self.draw_solid_verts(&verts, [1.0, 1.0, 1.0, 0.96]);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TouchRipple {
+    x: f32,
+    y: f32,
+    age_secs: f32,
+    max_age_secs: f32,
+    start_r: f32,
+    end_r: f32,
+    peak_alpha: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TouchTrailDot {
+    x: f32,
+    y: f32,
+    age_secs: f32,
+    max_age_secs: f32,
+}
+
+#[derive(Debug, Default)]
+struct TouchOverlay {
+    enabled: bool,
+    active: Vec<(u64, f32, f32)>,
+    ripples: Vec<TouchRipple>,
+    trail: Vec<TouchTrailDot>,
+}
+
+impl TouchOverlay {
+    fn handle_touch(&mut self, touch: TouchEvent) {
+        if !self.enabled {
+            return;
+        }
+        match touch.phase {
+            TouchPhase::Down => {
+                self.upsert_active(touch.id, touch.x, touch.y);
+                self.ripples.push(TouchRipple {
+                    x: touch.x,
+                    y: touch.y,
+                    age_secs: 0.0,
+                    max_age_secs: 0.45,
+                    start_r: 18.0,
+                    end_r: 46.0,
+                    peak_alpha: 0.85,
+                });
+                self.trail.push(TouchTrailDot {
+                    x: touch.x,
+                    y: touch.y,
+                    age_secs: 0.0,
+                    max_age_secs: 0.35,
+                });
+            }
+            TouchPhase::Move => {
+                self.upsert_active(touch.id, touch.x, touch.y);
+                let should_add = self.trail.last().is_none_or(|last| {
+                    let dx = touch.x - last.x;
+                    let dy = touch.y - last.y;
+                    dx * dx + dy * dy >= 64.0
+                });
+                if should_add {
+                    self.trail.push(TouchTrailDot {
+                        x: touch.x,
+                        y: touch.y,
+                        age_secs: 0.0,
+                        max_age_secs: 0.35,
+                    });
+                }
+            }
+            TouchPhase::Up | TouchPhase::Cancel => {
+                self.active.retain(|&(id, _, _)| id != touch.id);
+                self.ripples.push(TouchRipple {
+                    x: touch.x,
+                    y: touch.y,
+                    age_secs: 0.0,
+                    max_age_secs: 0.35,
+                    start_r: 20.0,
+                    end_r: 42.0,
+                    peak_alpha: 0.65,
+                });
+            }
+        }
+    }
+
+    fn upsert_active(&mut self, id: u64, x: f32, y: f32) {
+        if let Some(entry) = self.active.iter_mut().find(|(eid, _, _)| *eid == id) {
+            entry.1 = x;
+            entry.2 = y;
+        } else {
+            self.active.push((id, x, y));
+        }
+    }
+
+    fn tick(&mut self, dt_secs: f32) {
+        let dt = dt_secs.clamp(0.0, 0.25);
+        for r in &mut self.ripples {
+            r.age_secs += dt;
+        }
+        self.ripples.retain(|r| r.age_secs < r.max_age_secs);
+        for d in &mut self.trail {
+            d.age_secs += dt;
+        }
+        self.trail.retain(|d| d.age_secs < d.max_age_secs);
+    }
+
+    fn is_active(&self) -> bool {
+        self.enabled
+            && (!self.active.is_empty() || !self.ripples.is_empty() || !self.trail.is_empty())
+    }
+}
+
+fn push_disc_verts(out: &mut Vec<f32>, cx: f32, cy: f32, radius: f32, segments: usize) {
+    let segs = segments.max(3);
+    let step = std::f32::consts::TAU / segs as f32;
+    for i in 0..segs {
+        let a0 = i as f32 * step;
+        let a1 = (i + 1) as f32 * step;
+        out.extend_from_slice(&[
+            cx,
+            cy,
+            cx + radius * a0.cos(),
+            cy + radius * a0.sin(),
+            cx + radius * a1.cos(),
+            cy + radius * a1.sin(),
+        ]);
+    }
+}
+
+fn push_ring_verts(
+    out: &mut Vec<f32>,
+    cx: f32,
+    cy: f32,
+    inner_r: f32,
+    outer_r: f32,
+    segments: usize,
+) {
+    let segs = segments.max(3);
+    let step = std::f32::consts::TAU / segs as f32;
+    for i in 0..segs {
+        let a0 = i as f32 * step;
+        let a1 = (i + 1) as f32 * step;
+        let (c0, s0) = (a0.cos(), a0.sin());
+        let (c1, s1) = (a1.cos(), a1.sin());
+        let ix0 = cx + inner_r * c0;
+        let iy0 = cy + inner_r * s0;
+        let ox0 = cx + outer_r * c0;
+        let oy0 = cy + outer_r * s0;
+        let ix1 = cx + inner_r * c1;
+        let iy1 = cy + inner_r * s1;
+        let ox1 = cx + outer_r * c1;
+        let oy1 = cy + outer_r * s1;
+        out.extend_from_slice(&[ix0, iy0, ox0, oy0, ox1, oy1, ix0, iy0, ox1, oy1, ix1, iy1]);
+    }
 }
 
 fn push_solid_quad_verts(out: &mut Vec<f32>, x: f32, y: f32, w: f32, h: f32) {
@@ -759,5 +1010,87 @@ mod tests {
         let zero = aspect_fit_rect(0, 1080, 1920, 1080);
         assert_eq!(zero.w, 0.0);
         assert_eq!(zero.h, 0.0);
+    }
+
+    #[test]
+    fn touch_overlay_disabled_is_noop() {
+        let mut overlay = TouchOverlay::default();
+        overlay.handle_touch(TouchEvent::new(
+            1,
+            TouchPhase::Down,
+            100.0,
+            100.0,
+            std::time::Duration::ZERO,
+        ));
+        assert!(!overlay.is_active());
+        assert!(overlay.active.is_empty());
+        assert!(overlay.ripples.is_empty());
+    }
+
+    #[test]
+    fn touch_overlay_tracks_press_move_release_and_expires() {
+        let mut overlay = TouchOverlay {
+            enabled: true,
+            ..TouchOverlay::default()
+        };
+        overlay.handle_touch(TouchEvent::new(
+            1,
+            TouchPhase::Down,
+            100.0,
+            100.0,
+            std::time::Duration::from_millis(0),
+        ));
+        assert!(overlay.is_active());
+        assert_eq!(overlay.active, vec![(1, 100.0, 100.0)]);
+        assert_eq!(overlay.ripples.len(), 1);
+        assert_eq!(overlay.trail.len(), 1);
+
+        // Move < 8px does not emit an extra trail dot, >= 8px does.
+        overlay.handle_touch(TouchEvent::new(
+            1,
+            TouchPhase::Move,
+            102.0,
+            102.0,
+            std::time::Duration::from_millis(16),
+        ));
+        assert_eq!(overlay.trail.len(), 1);
+        overlay.handle_touch(TouchEvent::new(
+            1,
+            TouchPhase::Move,
+            120.0,
+            100.0,
+            std::time::Duration::from_millis(32),
+        ));
+        assert_eq!(overlay.active, vec![(1, 120.0, 100.0)]);
+        assert_eq!(overlay.trail.len(), 2);
+
+        overlay.handle_touch(TouchEvent::new(
+            1,
+            TouchPhase::Up,
+            120.0,
+            100.0,
+            std::time::Duration::from_millis(48),
+        ));
+        assert!(overlay.active.is_empty());
+        assert_eq!(overlay.ripples.len(), 2);
+        assert!(overlay.is_active());
+
+        // Advance past max_age_secs (0.45s) in steps (since tick clamps dt to 0.25s).
+        overlay.tick(0.25);
+        overlay.tick(0.25);
+        assert!(!overlay.is_active());
+        assert!(overlay.ripples.is_empty());
+        assert!(overlay.trail.is_empty());
+    }
+
+    #[test]
+    fn disc_and_ring_geometry_vertex_counts() {
+        let mut disc = Vec::new();
+        push_disc_verts(&mut disc, 10.0, 20.0, 5.0, 12);
+        assert_eq!(disc.len(), 12 * 6);
+
+        let mut ring = Vec::new();
+        push_ring_verts(&mut ring, 10.0, 20.0, 4.0, 6.0, 12);
+        assert_eq!(ring.len(), 12 * 12);
     }
 }

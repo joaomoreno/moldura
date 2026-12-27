@@ -9,6 +9,30 @@
 
 ---
 
+## Demo & Screenshots
+
+### End-to-End Walkthrough
+
+![Moldura end-to-end demo](docs/media/moldura-e2e-demo.gif)
+
+End-to-end walkthrough rendered with `--show-touches` touch indicators (blue finger contact dot, expanding tap ripple, and swipe/scroll trail): first-boot empty state → live web upload → automatic crossfade → touch swipe left/right → tap to open thumbnail gallery → touch scroll → tap photo to view.
+
+[Watch full-resolution MP4](docs/media/moldura-e2e-demo.mp4) · Regenerate all media with `./scripts/capture-readme-media.sh`.
+
+### Touch Display (`moldura-display`)
+
+| Empty State | Slideshow | Touch Gallery |
+| :---: | :---: | :---: |
+| ![Empty state](docs/media/display-empty.png) | ![Slideshow](docs/media/display-slideshow.png) | ![Touch gallery](docs/media/display-gallery.png) |
+
+### Web Companion (`moldura-web`)
+
+| Mobile Photos | Mobile Settings | Desktop Photos |
+| :---: | :---: | :---: |
+| ![Mobile photos](docs/media/web-mobile-gallery.png) | ![Mobile settings](docs/media/web-mobile-settings.png) | ![Desktop photos](docs/media/web-desktop-gallery.png) |
+
+---
+
 ## Hardware
 
 - **Raspberry Pi 4 Model B** (`aarch64`)

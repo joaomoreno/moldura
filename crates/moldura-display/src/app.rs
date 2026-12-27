@@ -70,6 +70,7 @@ pub struct DisplayConfig {
     pub desktop_size: Option<(u32, u32)>,
     pub rotation_deg: u16,
     pub screenshot_path: Option<PathBuf>,
+    pub show_touches: bool,
 }
 
 impl Default for DisplayConfig {
@@ -107,12 +108,17 @@ impl DisplayConfig {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
 
+        let show_touches = std::env::var("MOLDURA_SHOW_TOUCHES").ok().is_some_and(|v| {
+            matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes")
+        });
+
         Self {
             paths: MolduraPaths::from_env(),
             backend,
             desktop_size,
             rotation_deg,
             screenshot_path,
+            show_touches,
         }
     }
 
@@ -159,6 +165,8 @@ impl DisplayConfig {
                 self.screenshot_path = Some(PathBuf::from(val.as_ref()));
             } else if let Some(val) = arg.strip_prefix("--screenshot=") {
                 self.screenshot_path = Some(PathBuf::from(val));
+            } else if arg == "--show-touches" {
+                self.show_touches = true;
             } else {
                 anyhow::bail!("unknown argument: {arg}");
             }
@@ -782,6 +790,9 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
     let mut runtime =
         DisplayRuntime::new(storage, display_info, Path::new(DEFAULT_SYS_BACKLIGHT_ROOT))?;
     let mut renderer = Some(create_renderer(&backend, &cfg.paths, display_info)?);
+    if let Some(r) = renderer.as_mut() {
+        r.set_show_touches(cfg.show_touches);
+    }
     let mut perf = PerfRecorder::from_env();
 
     if !runtime.screen_on {
@@ -842,7 +853,8 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
                         r.resize(display_info.width, display_info.height);
                     } else {
                         match create_renderer(&backend, &cfg.paths, display_info) {
-                            Ok(r) => {
+                            Ok(mut r) => {
+                                r.set_show_touches(cfg.show_touches);
                                 renderer = Some(r);
                                 info!(
                                     width = display_info.width,
@@ -858,6 +870,12 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
                     runtime.needs_render = true;
                 }
                 BackendEvent::Touch(touch) => {
+                    if let Some(r) = renderer.as_mut() {
+                        r.handle_touch(touch);
+                    }
+                    if cfg.show_touches {
+                        runtime.needs_render = true;
+                    }
                     runtime.touch_active = matches!(
                         touch.phase,
                         crate::input::TouchPhase::Down | crate::input::TouchPhase::Move
@@ -882,6 +900,9 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
         }
 
         runtime.tick(dt_secs);
+        if let Some(r) = renderer.as_mut() {
+            r.tick_effects(dt_secs);
+        }
 
         if let Some(power_on) = runtime.maybe_update_brightness(Utc::now(), now) {
             if let Err(err) = backend.set_display_power(power_on) {
@@ -894,9 +915,12 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
         let mut pending_uploads = renderer
             .as_ref()
             .is_some_and(|r| r.has_pending_texture_uploads());
+        let effects_active = renderer.as_ref().is_some_and(|r| r.has_active_effects());
         let animating = runtime.state.is_animating();
 
-        if runtime.screen_on && (runtime.needs_render || animating || pending_uploads) {
+        if runtime.screen_on
+            && (runtime.needs_render || animating || pending_uploads || effects_active)
+        {
             if let Some(r) = renderer.as_mut() {
                 if backend.make_current().is_ok() {
                     let frame_start = Instant::now();
@@ -929,7 +953,8 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
             runtime.needs_render = false;
         }
 
-        let sleep_dur = runtime.next_sleep_duration(Instant::now(), pending_uploads);
+        let sleep_dur =
+            runtime.next_sleep_duration(Instant::now(), pending_uploads || effects_active);
         if !sleep_dur.is_zero() {
             std::thread::sleep(sleep_dur);
         }
@@ -963,6 +988,7 @@ mod tests {
             desktop_size: None,
             rotation_deg: 0,
             screenshot_path: None,
+            show_touches: false,
         };
 
         let cont = cfg
@@ -973,6 +999,7 @@ mod tests {
                 "--rotation=90",
                 "--screenshot",
                 "/tmp/shot.png",
+                "--show-touches",
             ])
             .unwrap();
         assert!(cont);
@@ -983,6 +1010,7 @@ mod tests {
             cfg.screenshot_path.as_deref(),
             Some(Path::new("/tmp/shot.png"))
         );
+        assert!(cfg.show_touches);
 
         assert!(!cfg.apply_args(["--help"]).unwrap());
         assert!(cfg.apply_args(["--rotation", "45"]).is_err());

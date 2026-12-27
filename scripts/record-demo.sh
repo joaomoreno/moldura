@@ -103,7 +103,7 @@ curl -sf -X PUT -H "Content-Type: application/json" \
 
 MOLDURA_DATA_DIR="$DATA_DIR" \
 MOLDURA_RUN_DIR="$RUN_DIR" \
-    "$DISPLAY_BIN" --desktop --size 800x480 \
+    "$DISPLAY_BIN" --desktop --size 800x480 --show-touches \
     >"$TMP_ROOT/display.log" 2>&1 &
 DISPLAY_PID="$!"
 sleep 1.0

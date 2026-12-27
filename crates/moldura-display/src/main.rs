@@ -6,7 +6,7 @@ fn main() -> anyhow::Result<()> {
     let mut cfg = DisplayConfig::from_env();
     if !cfg.apply_args(std::env::args().skip(1))? {
         println!(
-            "Usage: moldura-display [--desktop | --drm] [--size WxH] [--rotation 0|90|180|270] [--screenshot PATH]"
+            "Usage: moldura-display [--desktop | --drm] [--size WxH] [--rotation 0|90|180|270] [--screenshot PATH] [--show-touches]"
         );
         return Ok(());
     }
