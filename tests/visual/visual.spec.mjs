@@ -107,13 +107,45 @@ function createFixtures(dir) {
 
   const actualJpg = fs.existsSync(jpgPath) ? jpgPath : jpgPath.replace(/\.jpg$/, ".png");
 
+  const secondPngPath = path.join(dir, "square.png");
+  fs.writeFileSync(
+    secondPngPath,
+    makePng(240, 240, (x, y) => [
+      120,
+      Math.round((x / 240) * 200 + 30),
+      Math.round((y / 240) * 200 + 30),
+    ])
+  );
+  const t1 = new Date("2025-01-01T10:00:00Z");
+  const t2 = new Date("2025-01-02T10:00:00Z");
+  const t3 = new Date("2025-01-03T10:00:00Z");
+  fs.utimesSync(pngPath, t1, t1);
+  fs.utimesSync(actualJpg, t2, t2);
+  fs.utimesSync(secondPngPath, t3, t3);
+
   const mp4Path = path.join(dir, "clip.mp4");
   fs.writeFileSync(mp4Path, Buffer.from("\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isom", "latin1"));
 
   const heicPath = path.join(dir, "iphone.heic");
   fs.writeFileSync(heicPath, Buffer.from("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heic", "latin1"));
 
-  return { pngPath, jpgPath: actualJpg, mp4Path, heicPath };
+  return { pngPath, jpgPath: actualJpg, secondPngPath, mp4Path, heicPath };
+}
+
+async function attachErrorTracking(page) {
+  const pageErrors = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  await page.addInitScript(() => {
+    window.__molduraCspViolations = [];
+    document.addEventListener("securitypolicyviolation", (e) => {
+      window.__molduraCspViolations.push(`${e.violatedDirective}:${e.blockedURI}`);
+    });
+  });
+  return async () => {
+    const cspViolations = await page.evaluate(() => window.__molduraCspViolations || []);
+    expect(pageErrors).toEqual([]);
+    expect(cspViolations).toEqual([]);
+  };
 }
 
 async function saveNamedVideo(page, context, destName) {
@@ -151,42 +183,65 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
     recordVideo: { dir: RECORDINGS_DIR, size: { width: 375, height: 812 } },
   });
   const page = await context.newPage();
+  const assertNoErrors = await attachErrorTracking(page);
 
   try {
     await page.goto("/");
     await expect(page.locator("#app-shell")).toBeVisible();
     await expect(page.locator("#gallery-empty")).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
     await page.screenshot({ path: path.join(WEB_SHOTS_DIR, "mobile-01-empty.png"), fullPage: true });
 
-    // Batch upload: valid PNG, valid JPEG, invalid MP4, fake HEIC.
+    // Batch upload: valid PNG, valid JPEG, second valid PNG, invalid MP4, fake HEIC.
     await page
       .locator("#file-input")
-      .setInputFiles([fixtures.pngPath, fixtures.jpgPath, fixtures.mp4Path, fixtures.heicPath]);
+      .setInputFiles([
+        fixtures.pngPath,
+        fixtures.jpgPath,
+        fixtures.secondPngPath,
+        fixtures.mp4Path,
+        fixtures.heicPath,
+      ]);
 
     const queueItems = page.locator("#upload-queue .upload-item");
-    await expect(queueItems).toHaveCount(4);
+    await expect(queueItems).toHaveCount(5);
 
-    // Wait for all 4 uploads to finish (no item still says "Queued" or "Uploading").
+    // Wait for all 5 uploads to finish (no item still says "Queued" or "Uploading").
     await expect(page.locator("#upload-queue")).toContainText("Uploaded");
     await expect(page.locator("#upload-queue")).toContainText("HEIC/HEIF");
     await expect(page.locator("#upload-queue")).toContainText("not supported");
 
-    // 2 valid photos should now be in the gallery grid.
+    // 3 valid photos should now be in the gallery grid.
     const tiles = page.locator("#gallery-grid .photo-tile");
-    await expect(tiles).toHaveCount(2);
-    await expect(page.locator("#gallery-count")).toHaveText("(2)");
+    await expect(tiles).toHaveCount(3);
+    await expect(page.locator("#gallery-count")).toHaveText("(3)");
 
     // Re-upload one valid file and verify duplicate detection.
     await page.locator("#file-input").setInputFiles([fixtures.jpgPath]);
     await expect(page.locator("#upload-queue")).toContainText("Duplicate (already on frame)");
-    await expect(tiles).toHaveCount(2);
+    await expect(tiles).toHaveCount(3);
 
     await page.screenshot({
       path: path.join(WEB_SHOTS_DIR, "mobile-02-upload-gallery.png"),
       fullPage: true,
     });
 
-    // Open lightbox preview, verify image loaded, then delete one photo.
+    // Clear upload queue.
+    await page.locator("#upload-clear-btn").click();
+    await expect(page.locator("#upload-queue")).toBeHidden();
+
+    // Sort order toggle (desc -> asc) reverses tile order.
+    const descSrcs = await tiles.locator("img").evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src")));
+    await page.locator("#gallery-order").selectOption("asc");
+    await expect
+      .poll(async () =>
+        tiles.locator("img").evaluateAll((imgs) => imgs.map((i) => i.getAttribute("src")))
+      )
+      .toEqual([...descSrcs].reverse());
+
+    // Open lightbox preview, test navigation (buttons + keyboard), then close with Escape.
     await tiles.first().click();
     await expect(page.locator("#lightbox")).toBeVisible();
     await expect
@@ -196,9 +251,25 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
       .toBe(true);
     await page.screenshot({ path: path.join(WEB_SHOTS_DIR, "mobile-03-lightbox.png") });
 
-    await page.locator("#lightbox-delete-btn").click();
-    await page.locator("#lightbox-delete-yes").click();
+    await page.locator("#lightbox-next").click();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator("#lightbox-next")).toBeDisabled();
+    await page.keyboard.press("ArrowLeft");
+    await page.keyboard.press("Escape");
     await expect(page.locator("#lightbox")).toBeHidden();
+
+    // Multi-select & batch delete 2 photos, leaving 1 photo for desktop test.
+    await page.locator("#gallery-select-btn").click();
+    await expect(page.locator("#gallery-batch-bar")).toBeVisible();
+    await tiles.nth(0).click();
+    await tiles.nth(1).click();
+    await expect(page.locator("#gallery-selected-count")).toHaveText("2 selected");
+    await page.locator("#gallery-delete-selected-btn").click();
+    await expect(tiles).toHaveCount(1);
+    await expect(page.locator("#gallery-count")).toHaveText("(1)");
+
+    // Reload and verify deletion persisted on the server.
+    await page.reload();
     await expect(tiles).toHaveCount(1);
     await expect(page.locator("#gallery-count")).toHaveText("(1)");
 
@@ -247,6 +318,7 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
       path: path.join(WEB_SHOTS_DIR, "mobile-05-system.png"),
       fullPage: true,
     });
+    await assertNoErrors();
   } finally {
     await saveNamedVideo(page, context, "web-mobile.webm");
   }
@@ -260,11 +332,15 @@ test("desktop (1280x800): gallery, malformed HH:MM validation, and export.zip", 
     recordVideo: { dir: RECORDINGS_DIR, size: { width: 1280, height: 800 } },
   });
   const page = await context.newPage();
+  const assertNoErrors = await attachErrorTracking(page);
 
   try {
     await page.goto("/");
     await expect(page.locator("#app-shell")).toBeVisible();
     await expect(page.locator("#gallery-grid .photo-tile")).toHaveCount(1);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
     await page.screenshot({
       path: path.join(WEB_SHOTS_DIR, "desktop-01-gallery.png"),
       fullPage: true,
@@ -303,11 +379,13 @@ test("desktop (1280x800): gallery, malformed HH:MM validation, and export.zip", 
     expect(exportRes.status()).toBe(200);
     const zipBytes = await exportRes.body();
     expect(zipBytes.subarray(0, 2).toString("ascii")).toBe("PK");
+    expect(zipBytes.toString("latin1")).toContain(".jpg");
 
     await page.screenshot({
       path: path.join(WEB_SHOTS_DIR, "desktop-03-system.png"),
       fullPage: true,
     });
+    await assertNoErrors();
   } finally {
     await saveNamedVideo(page, context, "web-desktop.webm");
   }
@@ -340,6 +418,12 @@ test("PIN auth flow (when MOLDURA_PIN_WEB_URL is configured)", async ({ browser 
     await expect(page.locator("#app-shell")).toBeVisible();
     await expect(page.locator("#pin-screen")).toBeHidden();
     await page.screenshot({ path: path.join(WEB_SHOTS_DIR, "pin-02-unlocked.png") });
+
+    // Lock button revokes session cookie even across reload.
+    await page.locator("#logout-btn").click();
+    await expect(page.locator("#pin-screen")).toBeVisible();
+    await page.reload();
+    await expect(page.locator("#pin-screen")).toBeVisible();
   } finally {
     await context.close();
   }

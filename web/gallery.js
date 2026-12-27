@@ -1,5 +1,20 @@
 import { apiFetch } from "./api.js";
 
+export function formatTakenAt(isoStr, tz = "UTC") {
+  if (!isoStr) return "";
+  const date = new Date(isoStr);
+  if (Number.isNaN(date.getTime())) return isoStr;
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      timeZone: tz || "UTC",
+    }).format(date);
+  } catch {
+    return date.toLocaleString();
+  }
+}
+
 export function initGallery({ getTimezone, onPhotosChanged, showToast }) {
   const gridEl = document.getElementById("gallery-grid");
   const emptyEl = document.getElementById("gallery-empty");
@@ -29,22 +44,6 @@ export function initGallery({ getTimezone, onPhotosChanged, showToast }) {
   let selectMode = false;
   let selectedIds = new Set();
   let activeIndex = -1;
-
-  function formatTakenAt(isoStr) {
-    if (!isoStr) return "";
-    const date = new Date(isoStr);
-    if (Number.isNaN(date.getTime())) return isoStr;
-    const tz = (typeof getTimezone === "function" && getTimezone()) || "UTC";
-    try {
-      return new Intl.DateTimeFormat(undefined, {
-        dateStyle: "medium",
-        timeStyle: "short",
-        timeZone: tz,
-      }).format(date);
-    } catch {
-      return date.toLocaleString();
-    }
-  }
 
   async function load() {
     const order = orderSelect.value === "asc" ? "asc" : "desc";
@@ -117,8 +116,9 @@ export function initGallery({ getTimezone, onPhotosChanged, showToast }) {
     activeIndex = index;
     const photo = photos[index];
 
+    const tz = (typeof getTimezone === "function" && getTimezone()) || "UTC";
     lightboxImg.src = photo.url;
-    lightboxDate.textContent = formatTakenAt(photo.taken_at);
+    lightboxDate.textContent = formatTakenAt(photo.taken_at, tz);
     lightboxDims.textContent = `${photo.width} × ${photo.height}`;
     lightboxPrev.disabled = index === 0;
     lightboxNext.disabled = index === photos.length - 1;

@@ -62,13 +62,11 @@ export function initUpdate({ showToast }) {
 
   function render(data) {
     if (!data) return;
-    const state = data.state || "idle";
+    const ui = getUpdateUiState(data);
+    const { state } = ui;
 
     stateBadge.textContent = state;
-    stateBadge.className = "badge";
-    if (state === "committed" || state === "downloaded") stateBadge.classList.add("badge-ok");
-    else if (state === "rolled_back" || state === "failed") stateBadge.classList.add("badge-danger");
-    else if (ACTIVE_STATES.has(state)) stateBadge.classList.add("badge-warn");
+    stateBadge.className = ui.badgeClass ? `badge ${ui.badgeClass}` : "badge";
 
     currentVersionEl.textContent = data.current_version || "-";
     slotEl.textContent = data.slot || "-";
@@ -89,17 +87,10 @@ export function initUpdate({ showToast }) {
       availBox.classList.add("hidden");
     }
 
-    const showProgress =
-      state === "downloading" ||
-      state === "verifying" ||
-      state === "installing" ||
-      (typeof data.progress_pct === "number" && data.progress_pct > 0 && data.progress_pct < 100);
-
-    progressWrap.classList.toggle("hidden", !showProgress);
-    if (showProgress) {
-      const pct = Math.max(0, Math.min(100, Number(data.progress_pct) || 0));
-      progressBar.style.width = `${pct}%`;
-      progressLabel.textContent = `${state} (${pct}%)`;
+    progressWrap.classList.toggle("hidden", !ui.showProgress);
+    if (ui.showProgress) {
+      progressBar.style.width = `${ui.progressPct}%`;
+      progressLabel.textContent = `${state} (${ui.progressPct}%)`;
     }
 
     if (data.message) {
@@ -116,17 +107,13 @@ export function initUpdate({ showToast }) {
       errorEl.classList.add("hidden");
     }
 
-    const canInstall =
-      Boolean(data.available) &&
-      (state === "idle" || state === "downloaded" || state === "failed" || state === "committed");
-    installBtn.classList.toggle("hidden", !canInstall);
-    rebootWarn.classList.toggle("hidden", !canInstall);
+    installBtn.classList.toggle("hidden", !ui.canInstall);
+    rebootWarn.classList.toggle("hidden", !ui.canInstall);
 
-    const busy = ACTIVE_STATES.has(state);
-    checkBtn.disabled = busy;
-    installBtn.disabled = busy;
+    checkBtn.disabled = ui.busy;
+    installBtn.disabled = ui.busy;
 
-    if (busy) {
+    if (ui.busy) {
       schedulePolling();
     } else {
       stopPolling();
@@ -226,4 +213,30 @@ export function initUpdate({ showToast }) {
   });
 
   return { load, stopPolling };
+}
+
+export function getUpdateUiState(data) {
+  const state = (data && data.state) || "idle";
+  let badgeClass = "";
+  if (state === "committed" || state === "downloaded") badgeClass = "badge-ok";
+  else if (state === "rolled_back" || state === "failed") badgeClass = "badge-danger";
+  else if (ACTIVE_STATES.has(state)) badgeClass = "badge-warn";
+
+  const showProgress =
+    state === "downloading" ||
+    state === "verifying" ||
+    state === "installing" ||
+    (typeof data?.progress_pct === "number" && data.progress_pct > 0 && data.progress_pct < 100);
+
+  const progressPct = showProgress
+    ? Math.max(0, Math.min(100, Number(data?.progress_pct) || 0))
+    : 0;
+
+  const canInstall =
+    Boolean(data?.available) &&
+    (state === "idle" || state === "downloaded" || state === "failed" || state === "committed");
+
+  const busy = ACTIVE_STATES.has(state);
+
+  return { state, badgeClass, showProgress, progressPct, canInstall, busy };
 }

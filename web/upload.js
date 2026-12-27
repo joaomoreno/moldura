@@ -184,11 +184,7 @@ export function initUpload({ onUploadComplete, showToast }) {
   }
 
   function updateSummary(uploaded, dup, err) {
-    const parts = [];
-    if (uploaded > 0) parts.push(`${uploaded} uploaded`);
-    if (dup > 0) parts.push(`${dup} duplicate`);
-    if (err > 0) parts.push(`${err} failed`);
-    summaryTextEl.textContent = parts.length > 0 ? parts.join(" · ") : "Uploading…";
+    summaryTextEl.textContent = formatUploadSummary(uploaded, dup, err);
   }
 
   return {
@@ -200,7 +196,15 @@ export function initUpload({ onUploadComplete, showToast }) {
   };
 }
 
-function isStorageFullReason(reason) {
+export function formatUploadSummary(uploaded, dup, err) {
+  const parts = [];
+  if (uploaded > 0) parts.push(`${uploaded} uploaded`);
+  if (dup > 0) parts.push(`${dup} duplicate`);
+  if (err > 0) parts.push(`${err} failed`);
+  return parts.length > 0 ? parts.join(" · ") : "Uploading…";
+}
+
+export function isStorageFullReason(reason) {
   return typeof reason === "string" && reason.toLowerCase().includes("storage full");
 }
 

@@ -18,7 +18,7 @@ const FALLBACK_TIMEZONES = [
   "Australia/Sydney",
 ];
 
-function getTimezonesList(currentTz) {
+export function getTimezonesList(currentTz) {
   let zones = [];
   if (typeof Intl.supportedValuesOf === "function") {
     try {
@@ -197,19 +197,6 @@ export function initSettings({ showToast, onStatusLoaded }) {
     }
   }
 
-  function inferErrorField(data, message) {
-    if (data && typeof data.field === "string") return data.field;
-    const msg = (message || "").toLowerCase();
-    if (msg.includes("start_hhmm")) return "night_dim.start_hhmm";
-    if (msg.includes("end_hhmm")) return "night_dim.end_hhmm";
-    if (msg.includes("timezone")) return "timezone";
-    if (msg.includes("slideshow_interval")) return "slideshow_interval_secs";
-    if (msg.includes("sort_order")) return "sort_order";
-    if (msg.includes("night_dim.brightness")) return "night_dim.brightness_pct";
-    if (msg.includes("brightness")) return "brightness_pct";
-    return null;
-  }
-
   async function saveNow() {
     clearErrors();
     const payload = readConfigFromUi();
@@ -345,7 +332,20 @@ export function initSettings({ showToast, onStatusLoaded }) {
   };
 }
 
-function normalizeSortOrder(value) {
+export function inferErrorField(data, message) {
+  if (data && typeof data.field === "string") return data.field;
+  const msg = (message || "").toLowerCase();
+  if (msg.includes("start_hhmm")) return "night_dim.start_hhmm";
+  if (msg.includes("end_hhmm")) return "night_dim.end_hhmm";
+  if (msg.includes("timezone")) return "timezone";
+  if (msg.includes("slideshow_interval")) return "slideshow_interval_secs";
+  if (msg.includes("sort_order")) return "sort_order";
+  if (msg.includes("night_dim.brightness")) return "night_dim.brightness_pct";
+  if (msg.includes("brightness")) return "brightness_pct";
+  return null;
+}
+
+export function normalizeSortOrder(value) {
   if (value === "asc" || value === "oldest_first" || value === "OldestFirst") return "asc";
   if (value === "shuffle" || value === "Shuffle") return "shuffle";
   return "desc";

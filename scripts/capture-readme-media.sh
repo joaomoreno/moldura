@@ -246,5 +246,8 @@ WEB_URL="$WEB_URL" MEDIA_DIR="$MEDIA_DIR" \
     NODE_PATH="$REPO_ROOT/tests/visual/node_modules" \
     node "$TMP_ROOT/capture_web.cjs"
 
+echo "==> Recording Web Companion demo..."
+MOLDURA_MEDIA_DIR="$MEDIA_DIR" "$SCRIPT_DIR/record-web-demo.sh"
+
 echo "==> Captured README media:"
 ls -lh "$MEDIA_DIR"

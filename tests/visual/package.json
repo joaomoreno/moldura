@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test --config=playwright.config.mjs",
+    "test:unit": "node --experimental-default-type=module --test ../web/unit/*.test.mjs",
+    "test:integration": "playwright test --config=playwright.integration.config.mjs",
+    "test:e2e": "playwright test --config=playwright.config.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.49.1"

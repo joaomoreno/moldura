@@ -117,20 +117,18 @@ export function initWifi({ showToast }) {
     e.preventDefault();
     errorEl.classList.add("hidden");
 
-    const ssid = ssidInput.value.trim();
-    const psk = pskInput.value;
-    const country = countryInput.value.trim().toUpperCase();
+    const validation = validateWifiInput({
+      ssid: ssidInput.value,
+      psk: pskInput.value,
+      country: countryInput.value,
+    });
+    if (!validation.ok) {
+      errorEl.textContent = validation.error;
+      errorEl.classList.remove("hidden");
+      return;
+    }
 
-    if (!ssid) {
-      errorEl.textContent = "Please enter a network name (SSID).";
-      errorEl.classList.remove("hidden");
-      return;
-    }
-    if (!/^[A-Z]{2}$/.test(country)) {
-      errorEl.textContent = "Country code must be 2 letters (e.g. US, GB, PT).";
-      errorEl.classList.remove("hidden");
-      return;
-    }
+    const { ssid, psk, country } = validation.value;
 
     saveBtn.disabled = true;
     try {
@@ -153,5 +151,22 @@ export function initWifi({ showToast }) {
   return {
     load,
     isAvailable: () => available,
+  };
+}
+
+export function validateWifiInput({ ssid, psk, country }) {
+  const cleanSsid = typeof ssid === "string" ? ssid.trim() : "";
+  const cleanPsk = typeof psk === "string" ? psk : "";
+  const cleanCountry = typeof country === "string" ? country.trim().toUpperCase() : "";
+
+  if (!cleanSsid) {
+    return { ok: false, error: "Please enter a network name (SSID)." };
+  }
+  if (!/^[A-Z]{2}$/.test(cleanCountry)) {
+    return { ok: false, error: "Country code must be 2 letters (e.g. US, GB, PT)." };
+  }
+  return {
+    ok: true,
+    value: { ssid: cleanSsid, psk: cleanPsk, country: cleanCountry },
   };
 }

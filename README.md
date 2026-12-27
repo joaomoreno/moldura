@@ -27,6 +27,12 @@ End-to-end walkthrough rendered with `--show-touches` touch indicators (blue fin
 
 ### Web Companion (`moldura-web`)
 
+![Moldura web companion demo](docs/media/moldura-web-demo.gif)
+
+Web companion walkthrough: batch photo upload with live progress bars → gallery sort order toggle → lightbox preview & delete → multi-select batch delete → slideshow & night dimming settings → export & live frame status.
+
+[Watch full-resolution MP4](docs/media/moldura-web-demo.mp4) · Regenerate with `./scripts/record-web-demo.sh`.
+
 | Mobile Photos | Mobile Settings | Desktop Photos |
 | :---: | :---: | :---: |
 | ![Mobile photos](docs/media/web-mobile-gallery.png) | ![Mobile settings](docs/media/web-mobile-settings.png) | ![Desktop photos](docs/media/web-desktop-gallery.png) |
@@ -94,6 +100,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p moldura-display --no-default-features --all-targets -- -D warnings
 cargo clippy -p moldura-display --no-default-features --features drm-backend -- -D warnings
 cargo test --workspace
+./scripts/test-web.sh
 ./scripts/lint-shell.sh
 ```
 
@@ -110,6 +117,7 @@ crates/
 web/                  Embedded mobile-first web frontend
 buildroot/            BR2_EXTERNAL tree (defconfigs, board overlays, init scripts, packages)
 scripts/              Buildroot fetch, image build, local dev, and shell lint scripts
+tests/                Web UI unit, integration, and Playwright visual/E2E tests
 issues/               Architecture contracts and implementation issues
 ```
 

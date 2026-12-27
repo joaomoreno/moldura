@@ -130,6 +130,10 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
+      - name: Run Web UI unit tests
+        run: node --experimental-default-type=module --test tests/web/unit/*.test.mjs
+      - name: Run Web UI integration tests
+        run: npx --prefix tests/visual playwright test --config=tests/visual/playwright.integration.config.mjs
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
