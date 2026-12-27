@@ -64,6 +64,12 @@ impl MolduraPaths {
         self.run_dir.join("time-synced")
     }
 
+    /// Present once the Raspberry Pi firmware reported under-voltage since boot
+    /// (written by `S16power-monitor`).
+    pub fn undervoltage_marker(&self) -> PathBuf {
+        self.run_dir.join("undervoltage")
+    }
+
     pub fn network_status_file(&self) -> PathBuf {
         self.run_dir.join("network.json")
     }
@@ -149,6 +155,10 @@ mod tests {
         assert_eq!(
             paths.time_synced_marker(),
             Path::new("/tmp/moldura-run/time-synced")
+        );
+        assert_eq!(
+            paths.undervoltage_marker(),
+            Path::new("/tmp/moldura-run/undervoltage")
         );
         assert_eq!(
             paths.network_status_file(),

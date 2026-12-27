@@ -84,6 +84,7 @@ export function defaultStatus(overrides = {}) {
     },
     data_status: "ok",
     time_synced: true,
+    undervoltage_detected: false,
     version: "0.1.1",
     ...overrides,
   };

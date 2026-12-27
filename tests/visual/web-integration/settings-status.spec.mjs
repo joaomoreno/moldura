@@ -89,6 +89,7 @@ test("global banners for display_known=false, data_status=readonly/failed, setup
     status: defaultStatus({
       display_known: false,
       data_status: "readonly",
+      undervoltage_detected: true,
       network: { state: "setup_ap", interface: "wlan0", ip: "192.168.4.1", hostname: "moldura" },
     }),
     onStatus: async (route, state) => {
@@ -116,6 +117,7 @@ test("global banners for display_known=false, data_status=readonly/failed, setup
   await expect(page.locator("#setup-ap-banner")).toBeVisible();
   await expect(page.locator("#display-unknown-banner")).toBeVisible();
   await expect(page.locator("#data-status-banner")).toContainText("read-only");
+  await expect(page.locator("#undervoltage-banner")).toBeVisible();
   await expect(page.locator("#st-display")).toContainText("(default)");
 
   // Refresh status -> switches to data_status=failed and connected network.
@@ -124,5 +126,6 @@ test("global banners for display_known=false, data_status=readonly/failed, setup
   await expect(page.locator("#st-ip")).toHaveText("10.0.0.5");
   await expect(page.locator("#data-status-banner")).toContainText("failed to mount");
   await expect(page.locator("#display-unknown-banner")).toBeHidden();
+  await expect(page.locator("#undervoltage-banner")).toBeHidden();
   await expect(page.locator("#setup-ap-banner")).toBeHidden();
 });

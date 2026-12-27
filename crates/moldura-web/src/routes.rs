@@ -491,6 +491,8 @@ pub struct StatusResponse {
     pub network: NetworkStatus,
     pub data_status: DataStatus,
     pub time_synced: bool,
+    /// `true` once the Raspberry Pi reported under-voltage since boot.
+    pub undervoltage_detected: bool,
     pub version: &'static str,
 }
 
@@ -510,6 +512,7 @@ async fn get_status(State(state): State<WebState>) -> Response {
     let network = state.storage.read_network_status();
     let data_status = state.storage.read_data_status();
     let time_synced = state.paths.time_synced_marker().exists();
+    let undervoltage_detected = state.paths.undervoltage_marker().exists();
 
     let status = StatusResponse {
         display,
@@ -522,6 +525,7 @@ async fn get_status(State(state): State<WebState>) -> Response {
         network,
         data_status,
         time_synced,
+        undervoltage_detected,
         version: env!("CARGO_PKG_VERSION"),
     };
 
@@ -1144,6 +1148,7 @@ mod tests {
         assert_eq!(st1["hostname"], "test-frame");
         assert_eq!(st1["photo_count"], 0);
         assert_eq!(st1["time_synced"], false);
+        assert_eq!(st1["undervoltage_detected"], false);
 
         app.state
             .storage
@@ -1154,6 +1159,7 @@ mod tests {
             })
             .unwrap();
         std::fs::write(app.state.paths.time_synced_marker(), b"").unwrap();
+        std::fs::write(app.state.paths.undervoltage_marker(), b"").unwrap();
 
         let res2 = app
             .router()
@@ -1173,5 +1179,6 @@ mod tests {
         assert_eq!(st2["display"]["height"], 800);
         assert_eq!(st2["display"]["rotation_deg"], 90);
         assert_eq!(st2["time_synced"], true);
+        assert_eq!(st2["undervoltage_detected"], true);
     }
 }

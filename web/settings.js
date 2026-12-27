@@ -69,6 +69,7 @@ export function initSettings({ showToast, onStatusLoaded }) {
   const headerHostname = document.getElementById("header-hostname");
   const displayUnknownBanner = document.getElementById("display-unknown-banner");
   const dataStatusBanner = document.getElementById("data-status-banner");
+  const undervoltageBanner = document.getElementById("undervoltage-banner");
 
   const stDisplay = document.getElementById("st-display");
   const stPhotos = document.getElementById("st-photos");
@@ -286,6 +287,10 @@ export function initSettings({ showToast, onStatusLoaded }) {
       dataStatusBanner.classList.remove("hidden");
     } else {
       dataStatusBanner.classList.add("hidden");
+    }
+
+    if (undervoltageBanner) {
+      undervoltageBanner.classList.toggle("hidden", st.undervoltage_detected !== true);
     }
 
     const disp = st.display || {};
