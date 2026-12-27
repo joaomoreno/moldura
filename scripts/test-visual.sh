@@ -52,7 +52,7 @@ pick_display() {
 
 wait_for_file() {
     local path="$1"
-    local tries=50
+    local tries=100
     while [ "$tries" -gt 0 ]; do
         if [ -s "$path" ]; then
             return 0
@@ -61,6 +61,10 @@ wait_for_file() {
         tries=$((tries - 1))
     done
     echo "Timed out waiting for $path" >&2
+    if [ -f "$TMP_ROOT/display.log" ]; then
+        echo "=== display.log ===" >&2
+        cat "$TMP_ROOT/display.log" >&2 || true
+    fi
     return 1
 }
 

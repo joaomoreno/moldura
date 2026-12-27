@@ -77,7 +77,7 @@ jobs:
       - name: Install aarch64 cross-linker
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "1.88.0"
@@ -117,7 +117,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            xvfb libgl1-mesa-dri libegl1 libgl1 libx11-6 libxtst6 ffmpeg
+            xvfb libgl1-mesa-dri libglx-mesa0 libegl-mesa0 libegl1 libgl1 \
+            libx11-6 libxtst6 libxcursor1 libxi6 libxrandr2 libxinerama1 \
+            libxkbcommon0 libxkbcommon-x11-0 xkb-data ffmpeg
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
