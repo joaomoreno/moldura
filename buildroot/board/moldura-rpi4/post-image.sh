@@ -10,7 +10,24 @@ mkdir -p "${BINARIES_DIR}/moldura-cfg"
 cp -f "${BOARD_DIR}/autoboot.txt" "${BINARIES_DIR}/moldura-cfg/autoboot.txt"
 cp -f "${BOARD_DIR}/moldura-cfg/"* "${BINARIES_DIR}/moldura-cfg/"
 cp -f "${BOARD_DIR}/config.txt" "${BINARIES_DIR}/config.txt"
+cp -f "${BOARD_DIR}/usercfg.txt" "${BINARIES_DIR}/usercfg.txt"
 cp -f "${BOARD_DIR}/cmdline.txt" "${BINARIES_DIR}/cmdline.txt"
+
+# Fail loudly if Kconfig silently dropped a symbol we depend on (e.g. DRM_VC4
+# needs SND && SND_SOC). The kernel is built from a custom tarball -> linux-custom.
+KERNEL_CONFIG=""
+for _cfg in "${BUILD_DIR}/linux-custom/.config" "${BUILD_DIR}"/linux-[0-9a-f]*/.config; do
+	if [ -f "${_cfg}" ]; then
+		KERNEL_CONFIG="${_cfg}"
+		break
+	fi
+done
+if [ -z "${KERNEL_CONFIG}" ]; then
+	echo "error: could not find the built kernel .config under ${BUILD_DIR}" >&2
+	exit 1
+fi
+"${BR2_EXTERNAL_MOLDURA_PATH}/../scripts/check-kernel-config.sh" \
+	"${BOARD_DIR}/kernel-required.config" "${KERNEL_CONFIG}"
 
 EMPTY_ROOT="$(mktemp -d)"
 rm -rf "${GENIMAGE_TMP}"

@@ -1,0 +1,15 @@
+# Moldura user boot overrides (included at the end of config.txt).
+#
+# Edit this file on the active BOOT_A (or BOOT_B) partition. OTA updates copy
+# it from the running slot into the newly installed slot, so your settings
+# survive updates. Remove the leading '#' to enable a line.
+
+# Raspberry Pi Touch Display 2 (7" or 5"):
+#dtoverlay=vc4-kms-dsi-ili9881-7inch
+#dtoverlay=vc4-kms-dsi-ili9881-5inch
+
+# Original Raspberry Pi 7" touch display, if auto-detection does not work:
+#dtoverlay=vc4-kms-dsi-7inch
+
+# HDMI panels that do not report hotplug when powered after the Pi:
+#hdmi_force_hotplug=1

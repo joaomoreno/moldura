@@ -1,4 +1,8 @@
 # Moldura Raspberry Pi 4 boot configuration
+#
+# This file lives on BOOT_A / BOOT_B and is replaced by every OTA update.
+# Put your own display/HDMI settings in usercfg.txt instead: OTA updates copy
+# usercfg.txt from the running slot into the new slot.
 arm_64bit=1
 kernel=kernel8.img
 
@@ -15,13 +19,12 @@ dtparam=audio=off
 # Graphics (VC4/V3D KMS + CMA budget for GLES textures)
 dtoverlay=vc4-kms-v3d,cma-256
 
-# Disable Bluetooth to save boot time and power
+# Auto-load the overlay for the official Raspberry Pi 7" DSI touch display
+display_auto_detect=1
+
+# Disable Bluetooth to save boot time and power (also frees the PL011 UART
+# for the serial console on GPIO14/15)
 dtoverlay=disable-bt
 
-# Uncomment for official Raspberry Pi 7-inch DSI touchscreen:
-# dtoverlay=vc4-kms-dsi-7inch
-
-# Uncomment to force HDMI output even if no monitor is detected at boot:
-# hdmi_force_hotplug=1
-# hdmi_group=1
-# hdmi_mode=16
+# User overrides (display overlays, HDMI options). Must stay last.
+include usercfg.txt
