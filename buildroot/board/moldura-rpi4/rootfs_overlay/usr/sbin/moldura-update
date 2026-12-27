@@ -14,18 +14,24 @@ CURRENT_VERSION="${CURRENT_VERSION:-0.1.0}"
 UPDATE_DIR="${DATA_DIR}/update"
 STATUS_FILE="${UPDATE_DIR}/status.json"
 DISK_LIB="${MOLDURA_DISK_LIB:-/usr/lib/moldura/disk.sh}"
+SLOTS_LIB="${MOLDURA_SLOTS_LIB:-/usr/lib/moldura/slots.sh}"
+REBOOT_BIN="${MOLDURA_REBOOT_BIN:-/usr/sbin/moldura-reboot}"
 
 if [ -r "$DISK_LIB" ]; then
     # shellcheck source=/dev/null
     . "$DISK_LIB"
 fi
+# shellcheck source=/dev/null
+. "$SLOTS_LIB"
 
 usage() {
     cat <<'EOF'
 Usage: moldura-update [--verify-only] <bundle.mup>
 
 Verifies a signed .mup OTA bundle, writes boot.vfat and rootfs.squashfs to the
-inactive A/B slot with read-back sha256 verification, and triggers `reboot "0 tryboot"`.
+inactive A/B slot with read-back sha256 verification, points the new slot's
+cmdline.txt at its own rootfs, arms autoboot.txt [tryboot], and restarts with
+`moldura-reboot "0 tryboot"`.
 EOF
 }
 
@@ -242,7 +248,19 @@ if [ "$VERIFY_ONLY" = "1" ]; then
     exit 0
 fi
 
+if ! moldura_eeprom_supports_tryboot; then
+    _eeprom_ts="$(moldura_eeprom_timestamp 2>/dev/null || printf 'unknown')"
+    write_status "failed" 0 "Bootloader EEPROM too old for A/B updates" \
+        "tryboot_a_b needs a Raspberry Pi 4 bootloader EEPROM from 2021-12-02 or newer (found build timestamp ${_eeprom_ts}); update the EEPROM (see docs/updating.md)"
+    exit 1
+fi
+
 ACTIVE_SLOT="$(detect_slot)"
+ACTIVE_BOOT_DEV=""
+if command -v moldura_resolve_part >/dev/null 2>&1; then
+    _active_boot_part="$(moldura_slot_boot_part "$ACTIVE_SLOT")"
+    ACTIVE_BOOT_DEV="$(moldura_resolve_part "$_active_boot_part" "$(moldura_part_uuid "$_active_boot_part")" || true)"
+fi
 if [ "$ACTIVE_SLOT" = "A" ]; then
     TARGET_SLOT="B"
     TARGET_BOOT_DEV="${MOLDURA_BOOT_B_DEV:-}"
@@ -276,6 +294,14 @@ write_and_verify_part "${WORK_DIR}/boot.vfat" "$TARGET_BOOT_DEV" "$BOOT_SHA" "$B
 write_status "installing" 55 "Writing rootfs to slot ${TARGET_SLOT}…"
 write_and_verify_part "${WORK_DIR}/rootfs.squashfs" "$TARGET_ROOTFS_DEV" "$ROOTFS_SHA" "$ROOTFS_SIZE"
 
+# The bundle's boot.vfat is built for slot A (root=PARTUUID=...0004); point it
+# at the target slot's rootfs and carry over the user's usercfg.txt.
+write_status "installing" 90 "Configuring slot ${TARGET_SLOT}…"
+if ! moldura_prepare_slot_boot "$TARGET_SLOT" "$TARGET_BOOT_DEV" "$ACTIVE_BOOT_DEV"; then
+    write_status "failed" 0 "Could not configure slot ${TARGET_SLOT}" "failed to patch cmdline.txt on $TARGET_BOOT_DEV"
+    exit 1
+fi
+
 mkdir -p "$UPDATE_DIR"
 printf '%s\n' "$TARGET_VERSION" > "${UPDATE_DIR}/trial-version"
 printf '%s\n' "$TARGET_SLOT" > "${UPDATE_DIR}/trial-slot"
@@ -286,10 +312,24 @@ else
     printf 'disconnected\n' > "${UPDATE_DIR}/pre-update-network"
 fi
 
+# Arm the trial: normal boots keep using the active slot, a tryboot boots the
+# target. A power cut from here on simply boots the active slot again.
+if ! moldura_write_autoboot "$(moldura_slot_boot_part "$ACTIVE_SLOT")" "$(moldura_slot_boot_part "$TARGET_SLOT")"; then
+    rm -f "${UPDATE_DIR}/trial-version" "${UPDATE_DIR}/trial-slot" "${UPDATE_DIR}/pre-update-network"
+    write_status "failed" 0 "Could not arm trial boot" "failed to write autoboot.txt on MOLDURA_CFG"
+    exit 1
+fi
+
 write_status "rebooting" 100 "Rebooting into slot ${TARGET_SLOT} (tryboot)…"
 rm -f "$BUNDLE"
 sync
 
 if [ "${MOLDURA_NO_REBOOT:-0}" != "1" ]; then
-    reboot "0 tryboot"
+    # BusyBox `reboot` drops its arguments, so the firmware would never see the
+    # tryboot flag. moldura-reboot calls reboot(2) with RESTART2 "0 tryboot".
+    if ! "$REBOOT_BIN" "0 tryboot"; then
+        rm -f "${UPDATE_DIR}/trial-version" "${UPDATE_DIR}/trial-slot" "${UPDATE_DIR}/pre-update-network"
+        write_status "failed" 0 "Could not reboot into slot ${TARGET_SLOT}" "moldura-reboot failed to issue the tryboot restart"
+        exit 1
+    fi
 fi

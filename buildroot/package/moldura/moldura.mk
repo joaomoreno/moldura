@@ -85,6 +85,9 @@ define MOLDURA_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(MOLDURA_CARGO_TARGET_DIR)/$(RUSTC_TARGET_NAME)/release/moldura-web \
 		$(TARGET_DIR)/usr/bin/moldura-web
 	$(TARGET_STRIP) $(TARGET_DIR)/usr/bin/moldura-web
+	$(INSTALL) -D -m 0755 $(MOLDURA_CARGO_TARGET_DIR)/$(RUSTC_TARGET_NAME)/release/moldura-reboot \
+		$(TARGET_DIR)/usr/sbin/moldura-reboot
+	$(TARGET_STRIP) $(TARGET_DIR)/usr/sbin/moldura-reboot
 endef
 
 $(eval $(cargo-package))

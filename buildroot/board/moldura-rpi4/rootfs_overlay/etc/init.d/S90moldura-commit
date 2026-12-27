@@ -6,7 +6,7 @@ RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
 UPDATE_DIR="${DATA_DIR}/update"
 STATUS_FILE="${UPDATE_DIR}/status.json"
 DISK_LIB="${MOLDURA_DISK_LIB:-/usr/lib/moldura/disk.sh}"
-CFG_MNT="${MOLDURA_CFG_MNT:-/tmp/moldura-cfg-commit}"
+SLOTS_LIB="${MOLDURA_SLOTS_LIB:-/usr/lib/moldura/slots.sh}"
 API_STATUS_URL="${MOLDURA_API_STATUS_URL:-http://127.0.0.1/api/status}"
 LOG_FILE="/tmp/moldura-commit.log"
 
@@ -14,18 +14,10 @@ if [ -r "$DISK_LIB" ]; then
     # shellcheck source=/dev/null
     . "$DISK_LIB"
 fi
-
-resolve_cfg_dev() {
-    if [ -n "${MOLDURA_CFG_DEV:-}" ]; then
-        printf '%s\n' "${MOLDURA_CFG_DEV}"
-        return 0
-    fi
-    if command -v moldura_resolve_part >/dev/null 2>&1; then
-        moldura_resolve_part 1 "4d4f4c44-5552-4100-0000-000000000001" "MOLDURA_CFG"
-        return $?
-    fi
-    return 1
-}
+if [ -r "$SLOTS_LIB" ]; then
+    # shellcheck source=/dev/null
+    . "$SLOTS_LIB"
+fi
 
 log_msg() {
     printf '%s S90moldura-commit: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf 'boot')" "$1" >> "$LOG_FILE"
@@ -88,28 +80,18 @@ api_status_ok() {
 
 commit_autoboot() {
     _slot="$1"
-    if [ "$_slot" = "B" ]; then
-        _part=3
-    else
-        _part=2
-    fi
-
-    _cfg_dev="$(resolve_cfg_dev || true)"
-    if [ -z "$_cfg_dev" ]; then
-        log_msg "error: could not resolve MOLDURA_CFG partition"
+    if ! command -v moldura_write_autoboot >/dev/null 2>&1; then
+        log_msg "error: slots library not available"
         return 1
     fi
-
-    mkdir -p "$CFG_MNT"
-    mount -t vfat -o rw "$_cfg_dev" "$CFG_MNT"
-    _tmp="${CFG_MNT}/autoboot.txt.tmp"
-    printf '[all]\ntryboot_a_b=1\nboot_partition=%s\n' "$_part" > "$_tmp"
-    sync "$_tmp" 2>/dev/null || sync
-    mv -f "$_tmp" "${CFG_MNT}/autoboot.txt"
-    sync "$CFG_MNT" 2>/dev/null || sync
-    mount -o remount,ro "$CFG_MNT" 2>/dev/null || true
-    umount "$CFG_MNT"
-    rmdir "$CFG_MNT" 2>/dev/null || true
+    _part="$(moldura_slot_boot_part "$_slot")" || return 1
+    _other_part="$(moldura_slot_boot_part "$(moldura_other_slot "$_slot")")" || return 1
+    # Normal boots now use the trial slot; [tryboot] points at the other slot
+    # until the next update re-arms it.
+    if ! moldura_write_autoboot "$_part" "$_other_part" 2>>"$LOG_FILE"; then
+        log_msg "error: could not write autoboot.txt on MOLDURA_CFG"
+        return 1
+    fi
 }
 
 run_commit_check() {

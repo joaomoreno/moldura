@@ -30,6 +30,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 notify = "7"
 sha2 = "0.10"
 rustix = { version = "0.38", features = ["fs"] }
+libc = "0.2"
 
 # Web
 tokio = { version = "1", features = ["full"] }

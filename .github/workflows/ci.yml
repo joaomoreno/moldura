@@ -107,6 +107,12 @@ jobs:
             sudo apt-get install -y --no-install-recommends shellcheck
           fi
       - run: ./scripts/lint-shell.sh
+      - name: OS script unit tests
+        run: ./scripts/test-os-scripts.sh
+      - name: OS script unit tests (BusyBox ash)
+        run: |
+          sudo apt-get install -y --no-install-recommends busybox
+          busybox sh ./scripts/test-os-scripts.sh
 
   visual:
     name: Visual Tests
