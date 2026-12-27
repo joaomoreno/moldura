@@ -34,3 +34,13 @@ fi
 if [ -f "${TARGET_DIR}/etc/inittab" ]; then
 	sed -i '/mount -o remount,rw \//d; /swapon -a/d' "${TARGET_DIR}/etc/inittab"
 fi
+
+# Developer images (MOLDURA_DEV=1, dev.fragment) ship Dropbear: take root's
+# authorized_keys from the user-editable MOLDURA_CFG partition (/boot).
+if [ -x "${TARGET_DIR}/usr/sbin/dropbear" ]; then
+	mkdir -p "${TARGET_DIR}/root/.ssh"
+	chmod 0700 "${TARGET_DIR}/root" "${TARGET_DIR}/root/.ssh"
+	ln -snf /boot/authorized_keys "${TARGET_DIR}/root/.ssh/authorized_keys"
+else
+	rm -rf "${TARGET_DIR}/root/.ssh"
+fi

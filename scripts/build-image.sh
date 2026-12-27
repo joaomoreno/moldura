@@ -18,6 +18,10 @@ Environment variables:
   MOLDURA_OUT_DIR         Custom Buildroot output directory (default: output/<board>)
   MOLDURA_CARGO_TARGET_DIR  Persistent Cargo target directory for Moldura cross-builds
   MOLDURA_INCREMENTAL     Set to 1 to skip defconfig and rebuild only moldura + rootfs/image
+  MOLDURA_DEV             Set to 1 for a developer image (rpi4 only): adds Dropbear SSH
+                          (keys from MOLDURA_CFG/authorized_keys), strace, evtest and
+                          libdrm tests. Default output dir becomes output/<board>-dev.
+                          Never ship developer images.
   JOBS                    Parallel make jobs (optional)
 EOF
 }
@@ -48,7 +52,18 @@ fi
 
 "$SCRIPT_DIR/fetch-buildroot.sh"
 
-OUT_DIR="${MOLDURA_OUT_DIR:-$REPO_ROOT/output/$BOARD}"
+DEV_FRAGMENT=""
+OUT_SUFFIX=""
+if [ "${MOLDURA_DEV:-0}" = "1" ]; then
+    DEV_FRAGMENT="$REPO_ROOT/buildroot/board/moldura-$BOARD/dev.fragment"
+    if [ ! -f "$DEV_FRAGMENT" ]; then
+        echo "error: MOLDURA_DEV=1 is not supported for board '$BOARD' (missing $DEV_FRAGMENT)" >&2
+        exit 1
+    fi
+    OUT_SUFFIX="-dev"
+fi
+
+OUT_DIR="${MOLDURA_OUT_DIR:-$REPO_ROOT/output/$BOARD$OUT_SUFFIX}"
 mkdir -p "$OUT_DIR"
 
 if [ -n "${BR2_DL_DIR:-}" ]; then
@@ -85,6 +100,15 @@ else
         O="$OUT_DIR" \
         BR2_EXTERNAL="$REPO_ROOT/buildroot" \
         "$DEFCONFIG"
+    if [ -n "$DEV_FRAGMENT" ]; then
+        echo "Merging developer fragment $DEV_FRAGMENT ..."
+        "$REPO_ROOT/buildroot-src/support/kconfig/merge_config.sh" -m -O "$OUT_DIR" \
+            "$OUT_DIR/.config" "$DEV_FRAGMENT"
+        make -C "$REPO_ROOT/buildroot-src" \
+            O="$OUT_DIR" \
+            BR2_EXTERNAL="$REPO_ROOT/buildroot" \
+            olddefconfig
+    fi
 fi
 
 echo "Building $BOARD image (this may take a while on a clean cache) ..."
