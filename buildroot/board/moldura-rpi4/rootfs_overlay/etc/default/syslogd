@@ -1,0 +1,2 @@
+# Keep BusyBox syslogd ring-buffered in RAM (/var/log/messages on tmpfs)
+SYSLOGD_ARGS="-s 256 -b 1"

@@ -109,6 +109,19 @@ impl PhotoStorage {
             fsync_dir(&tmp_dir)?;
         }
 
+        // 1b. Clean up any leftover files in RAM-backed upload staging dir (no fsync needed).
+        let upload_staging = self.paths.upload_staging_dir();
+        if let Ok(entries) = fs::read_dir(&upload_staging) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                    let _ = fs::remove_dir_all(&path);
+                } else {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+
         // 2. Collect all photo filenames in photos/.
         let photos_dir = self.paths.photos_dir();
         let mut photo_names = HashSet::new();
@@ -284,9 +297,18 @@ impl PhotoStorage {
     }
 
     pub fn save_config(&self, _lock: &WriterLock, cfg: &AppConfig) -> Result<()> {
+        let config_path = self.paths.config_file();
+        let unchanged = fs::read(&config_path)
+            .ok()
+            .and_then(|existing| serde_json::from_slice::<AppConfig>(&existing).ok())
+            .is_some_and(|existing| existing == *cfg);
+        if unchanged {
+            return Ok(());
+        }
+
         fs::create_dir_all(self.paths.tmp_dir())?;
         let bytes = serde_json::to_vec_pretty(cfg)?;
-        atomic_write(&self.paths.tmp_dir(), &self.paths.config_file(), &bytes)
+        atomic_write(&self.paths.tmp_dir(), &config_path, &bytes)
     }
 
     /// Always writes `<run>/display.json`; writes `<data>/display.json` only if
@@ -667,5 +689,32 @@ mod tests {
         let net = storage.read_network_status();
         assert_eq!(net.state, crate::status::NetworkState::Connected);
         assert_eq!(net.ip.as_deref(), Some("10.0.0.5"));
+    }
+
+    #[test]
+    fn save_config_skips_rewrite_when_unchanged() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (_root, storage) = setup_storage();
+        let lock = storage.acquire_writer_lock().unwrap();
+        storage.recover_and_cleanup(&lock).unwrap();
+
+        let mut cfg = AppConfig::default();
+        storage.save_config(&lock, &cfg).unwrap();
+
+        let config_path = storage.paths().config_file();
+        let ino_before = fs::metadata(&config_path).unwrap().ino();
+
+        // Saving an identical config must not rewrite or replace the file.
+        storage.save_config(&lock, &cfg).unwrap();
+        let ino_after = fs::metadata(&config_path).unwrap().ino();
+        assert_eq!(ino_before, ino_after);
+
+        // Changing a field DOES rewrite the file (new inode via atomic rename).
+        cfg.slideshow_interval_secs = 30;
+        storage.save_config(&lock, &cfg).unwrap();
+        let ino_changed = fs::metadata(&config_path).unwrap().ino();
+        assert_ne!(ino_before, ino_changed);
+        assert_eq!(storage.load_config().unwrap().slideshow_interval_secs, 30);
     }
 }

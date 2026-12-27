@@ -44,6 +44,10 @@ impl MolduraPaths {
         self.data_dir.join(".tmp")
     }
 
+    pub fn upload_staging_dir(&self) -> PathBuf {
+        self.run_dir.join("upload-staging")
+    }
+
     pub fn config_file(&self) -> PathBuf {
         self.data_dir.join("config.json")
     }
@@ -126,6 +130,10 @@ mod tests {
         assert_eq!(paths.photos_dir(), Path::new("/tmp/moldura-data/photos"));
         assert_eq!(paths.thumbs_dir(), Path::new("/tmp/moldura-data/thumbs"));
         assert_eq!(paths.tmp_dir(), Path::new("/tmp/moldura-data/.tmp"));
+        assert_eq!(
+            paths.upload_staging_dir(),
+            Path::new("/tmp/moldura-run/upload-staging")
+        );
         assert_eq!(
             paths.config_file(),
             Path::new("/tmp/moldura-data/config.json")

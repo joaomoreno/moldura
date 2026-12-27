@@ -179,8 +179,8 @@ async fn upload_photos(State(state): State<WebState>, mut multipart: Multipart) 
     let mut client_now: Option<DateTime<Utc>> = None;
     let mut errors: Vec<UploadErrorEntry> = Vec::new();
 
-    if let Err(err) = tokio::fs::create_dir_all(state.paths.tmp_dir()).await {
-        error!(error = %err, "failed to create tmp dir for upload");
+    if let Err(err) = tokio::fs::create_dir_all(state.paths.upload_staging_dir()).await {
+        error!(error = %err, "failed to create upload staging dir");
         return json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "failed to prepare upload staging directory",
@@ -327,7 +327,7 @@ async fn stage_upload_field(
 
     let temp_path = state
         .paths
-        .tmp_dir()
+        .upload_staging_dir()
         .join(format!("upload-{}.part", Uuid::new_v4()));
     let guard = TempFileGuard::new(temp_path.clone());
 
@@ -827,7 +827,13 @@ mod tests {
             .unwrap()
             .contains("unsupported"));
 
-        // Staging dir must be clean after upload.
+        // Staging dirs must be clean after upload.
+        assert_eq!(
+            std::fs::read_dir(app.state.paths.upload_staging_dir())
+                .unwrap()
+                .count(),
+            0
+        );
         assert_eq!(
             std::fs::read_dir(app.state.paths.tmp_dir())
                 .unwrap()
@@ -858,6 +864,44 @@ mod tests {
         assert_eq!(dup_json["uploaded"].as_array().unwrap().len(), 1);
         assert_eq!(dup_json["uploaded"][0]["duplicate"], true);
         assert_eq!(dup_json["uploaded"][0]["id"], uploaded[0]["id"]);
+
+        // Uploading a duplicate or rejected file must not touch /data/.tmp at all.
+        std::fs::remove_dir_all(app.state.paths.tmp_dir()).unwrap();
+        let rejected_and_dup = build_multipart_body(
+            boundary,
+            &[
+                ("files[]", Some("dup.jpg"), &jpeg),
+                ("files[]", Some("bad.heic"), b"ftypheic"),
+                ("files[]", Some("bad.txt"), b"hello world"),
+            ],
+        );
+        let rej_res = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .header("host", "localhost")
+                    .method(Method::POST)
+                    .uri("/api/photos")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(rejected_and_dup))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rej_res.status(), StatusCode::OK);
+        assert!(
+            !app.state.paths.tmp_dir().exists(),
+            "rejected/duplicate uploads should stage in RAM, not /data/.tmp"
+        );
+        assert_eq!(
+            std::fs::read_dir(app.state.paths.upload_staging_dir())
+                .unwrap()
+                .count(),
+            0
+        );
 
         // List desc & asc.
         let list_desc = app

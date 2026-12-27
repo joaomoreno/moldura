@@ -637,13 +637,28 @@ impl UpdateClient {
         }
     }
 
+    fn is_persistent_state(state: UpdateState) -> bool {
+        matches!(
+            state,
+            UpdateState::Downloaded
+                | UpdateState::Installing
+                | UpdateState::Rebooting
+                | UpdateState::Trial
+                | UpdateState::Committed
+                | UpdateState::RolledBack
+        )
+    }
+
     async fn update_and_persist<F>(&self, f: F) -> Result<()>
     where
         F: FnOnce(&mut PersistedUpdateStatus),
     {
         let mut guard = self.state.write().await;
         f(&mut guard);
-        self.save_persisted_status(&guard)
+        if Self::is_persistent_state(guard.state) {
+            self.save_persisted_status(&guard)?;
+        }
+        Ok(())
     }
 
     pub fn preconditions_for_online_check(&self) -> Result<()> {
@@ -1392,6 +1407,8 @@ mod tests {
 
         let found = client.check_for_update().await.unwrap().unwrap();
         assert_eq!(found.version, "0.2.0");
+        // Ephemeral check states must stay in RAM without writing status.json to /data.
+        assert!(!client.update_status_file().exists());
 
         // Pre-seed a partial .part file to test HTTP Range resume!
         fs::create_dir_all(client.paths.tmp_dir()).unwrap();
@@ -1406,6 +1423,8 @@ mod tests {
         let status = client.status().await;
         assert_eq!(status.state, UpdateState::Downloaded);
         assert_eq!(status.progress_pct, 100);
+        // Cross-reboot Downloaded state MUST be persisted to /data/update/status.json.
+        assert!(client.update_status_file().exists());
 
         let pending = client.stage_pending_install().await.unwrap();
         assert!(pending.exists());
@@ -1413,6 +1432,60 @@ mod tests {
 
         let status = client.status().await;
         assert_eq!(status.state, UpdateState::Installing);
+        assert!(client.update_status_file().exists());
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn check_for_update_up_to_date_does_not_write_status_file() {
+        let key = test_signing_key();
+        let feed = UpdateFeed {
+            version: "0.1.0".to_owned(),
+            url: "http://127.0.0.1:9/unused.mup".to_owned(),
+            size: 1024,
+            sha256: "00".repeat(32),
+            notes: String::new(),
+            min_version: "0.1.0".to_owned(),
+            released_at: "2026-01-01T00:00:00Z".to_owned(),
+        };
+        let feed_json = serde_json::to_vec(&feed).unwrap();
+        let feed_sig = encode_hex(&key.sign(&feed_json).to_bytes()).into_bytes();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{addr}");
+
+        let mock_state = MockFeedState {
+            feed_json,
+            feed_sig,
+            bundle: Vec::new(),
+            bundle_hits: Arc::new(AtomicUsize::new(0)),
+        };
+
+        let app = Router::new()
+            .route(
+                "/rpi4/latest.json",
+                get(|AxumState(s): AxumState<MockFeedState>| async move { s.feed_json }),
+            )
+            .route(
+                "/rpi4/latest.json.sig",
+                get(|AxumState(s): AxumState<MockFeedState>| async move { s.feed_sig }),
+            )
+            .with_state(mock_state);
+
+        let server_task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let client = setup_client(&tmp, &key, &base_url);
+        mark_online(&client);
+
+        let found = client.check_for_update().await.unwrap();
+        assert!(found.is_none());
+        assert!(!client.update_status_file().exists());
+        assert_eq!(client.status().await.state, UpdateState::Idle);
 
         server_task.abort();
     }

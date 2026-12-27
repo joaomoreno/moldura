@@ -106,17 +106,31 @@ grow_data_partition() {
 	fi
 }
 
-setup_data_dirs() {
-	mkdir -p "${DATA_DIR}/photos" "${DATA_DIR}/thumbs" "${DATA_DIR}/.tmp"
-	if id moldura-web >/dev/null 2>&1; then
-		chown moldura-web:moldura \
-			"$DATA_DIR" \
-			"${DATA_DIR}/photos" \
-			"${DATA_DIR}/thumbs" \
-			"${DATA_DIR}/.tmp"
+ensure_dir_attrs() {
+	_dir="$1"
+	_owner="$2"
+	_mode="$3"
+
+	if [ ! -d "$_dir" ]; then
+		mkdir -p "$_dir"
 	fi
-	chmod 2775 "$DATA_DIR"
-	chmod 2750 "${DATA_DIR}/photos" "${DATA_DIR}/thumbs" "${DATA_DIR}/.tmp"
+	if id moldura-web >/dev/null 2>&1; then
+		_cur_owner=$(stat -c '%U:%G' "$_dir" 2>/dev/null || printf '')
+		if [ "$_cur_owner" != "$_owner" ]; then
+			chown "$_owner" "$_dir"
+		fi
+	fi
+	_cur_mode=$(stat -c '%a' "$_dir" 2>/dev/null || printf '')
+	if [ "$_cur_mode" != "$_mode" ]; then
+		chmod "$_mode" "$_dir"
+	fi
+}
+
+setup_data_dirs() {
+	ensure_dir_attrs "$DATA_DIR" "moldura-web:moldura" "2775"
+	ensure_dir_attrs "${DATA_DIR}/photos" "moldura-web:moldura" "2750"
+	ensure_dir_attrs "${DATA_DIR}/thumbs" "moldura-web:moldura" "2750"
+	ensure_dir_attrs "${DATA_DIR}/.tmp" "moldura-web:moldura" "2750"
 }
 
 start() {
@@ -136,7 +150,7 @@ start() {
 	e2fsck -p "$DEV" >/dev/null 2>&1
 	rc=$?
 	if [ "$rc" -le 2 ]; then
-		if mount -t ext4 -o noatime,errors=remount-ro "$DEV" "$DATA_DIR"; then
+		if mount -t ext4 -o noatime,nodiratime,commit=60,errors=remount-ro "$DEV" "$DATA_DIR"; then
 			status="ok"
 		else
 			log_msg "rw mount failed after e2fsck -p (rc=$rc)"
@@ -147,7 +161,7 @@ start() {
 		e2fsck -y "$DEV" >/dev/null 2>&1
 		rc2=$?
 		if [ "$rc2" -le 2 ]; then
-			if mount -t ext4 -o noatime,errors=remount-ro "$DEV" "$DATA_DIR"; then
+			if mount -t ext4 -o noatime,nodiratime,commit=60,errors=remount-ro "$DEV" "$DATA_DIR"; then
 				log_msg "WARNING: $DEV repaired by e2fsck -y and mounted rw"
 				status="ok"
 			fi
@@ -169,7 +183,7 @@ start() {
 	if [ "$status" = "failed" ] && [ -e "${BOOT_DIR}/FORMAT_DATA" ]; then
 		log_msg "FORMAT_DATA marker found and status=failed; formatting $DEV"
 		if mkfs.ext4 -F -L MOLDURA_DATA "$DEV" >/dev/null 2>&1 && \
-			mount -t ext4 -o noatime,errors=remount-ro "$DEV" "$DATA_DIR"; then
+			mount -t ext4 -o noatime,nodiratime,commit=60,errors=remount-ro "$DEV" "$DATA_DIR"; then
 			status="ok"
 			if mountpoint -q "$BOOT_DIR" 2>/dev/null; then
 				if mount -o remount,rw "$BOOT_DIR"; then
