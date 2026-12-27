@@ -25,12 +25,15 @@ jobs:
   build:
     name: Build (${{ matrix.board }})
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
         board: [rpi4, qemu]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Check if board should run
         id: check
@@ -47,14 +50,20 @@ jobs:
           fi
           echo "run=true" >> "$GITHUB_OUTPUT"
 
+      - name: Free disk space
+        if: steps.check.outputs.run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
       - name: Install Buildroot dependencies
         if: steps.check.outputs.run == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache cpio file flex git \
-            libncurses-dev libssl-dev python3 rsync unzip wget xz-utils \
-            qemu-system-arm
+            bc bison build-essential ccache cpio curl file flex gawk git \
+            jq libncurses-dev libssl-dev patch perl python3 rsync unzip wget \
+            xz-utils ffmpeg qemu-system-arm qemu-utils
 
       - uses: dtolnay/rust-toolchain@master
         if: steps.check.outputs.run == 'true'
@@ -92,10 +101,27 @@ jobs:
           if [ -f output/rpi4/images/sdcard.img.xz ]; then
             cp output/rpi4/images/sdcard.img.xz dist/
           fi
-          if [ -x scripts/make-update-bundle.sh ] && [ -n "${MOLDURA_OTA_SIGNING_KEY:-}" ]; then
-            VERSION="${GITHUB_REF_NAME:-nightly}"
-            ./scripts/make-update-bundle.sh "$VERSION" dist/
+          if [ -x scripts/make-update-bundle.sh ] && [ -n "${MOLDURA_OTA_SIGNING_KEY:-}" ] && \
+             [ -f output/rpi4/images/boot-a.vfat ] && [ -f output/rpi4/images/rootfs.squashfs ]; then
+            KEY_FILE="$(mktemp)"
+            chmod 600 "$KEY_FILE"
+            trap 'rm -f "$KEY_FILE"' EXIT
+            printf '%s\n' "$MOLDURA_OTA_SIGNING_KEY" > "$KEY_FILE"
+            if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+              VERSION="${GITHUB_REF_NAME#v}"
+            else
+              VERSION="0.0.0-nightly"
+            fi
+            ./scripts/make-update-bundle.sh \
+              --version "$VERSION" \
+              --board rpi4 \
+              --boot output/rpi4/images/boot-a.vfat \
+              --rootfs output/rpi4/images/rootfs.squashfs \
+              --key "$KEY_FILE" \
+              --url-base "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download" \
+              --out-dir dist
           fi
+          (cd dist && sha256sum ./* | sed 's| \./| |' > SHA256SUMS)
 
       - name: Upload image artifacts
         if: steps.check.outputs.run == 'true' && matrix.board == 'rpi4'
@@ -103,7 +129,8 @@ jobs:
         with:
           name: moldura-${{ matrix.board }}-artifacts
           path: dist/
-          if-no-files-found: ignore
+          retention-days: 30
+          if-no-files-found: error
 
   release:
     name: Publish Release
@@ -121,3 +148,4 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          generate_release_notes: true

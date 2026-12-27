@@ -19,7 +19,7 @@ trap cleanup EXIT INT TERM
 
 find . \
     \( -path './.git' -o -path './buildroot-src' -o -path './output' -o -path './target' -o -path './test-artifacts' \) -prune \
-    -o -type f \( -name '*.sh' -o -path './buildroot/*/init.d/*' -o -path './buildroot/*/libexec/*' \) -print \
+    -o -type f \( -name '*.sh' -o -path './buildroot/*/init.d/*' -o -path './buildroot/*/libexec/*' -o -path './buildroot/*/sbin/*' \) -print \
     | LC_ALL=C sort > "$TMP_LIST"
 
 if [ ! -s "$TMP_LIST" ]; then

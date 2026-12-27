@@ -3,7 +3,12 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -100,18 +105,30 @@ jobs:
     if: hashFiles('scripts/test-visual.sh') != ''
     steps:
       - uses: actions/checkout@v4
-      - name: Install Xvfb and Mesa llvmpipe
+      - name: Install Xvfb, Mesa llvmpipe, and test media tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb libgl1-mesa-dri libegl1-mesa
+          sudo apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libegl1 libgl1 libx11-6 libxtst6 ffmpeg
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: tests/visual/package-lock.json
+      - name: Install Playwright Chromium
+        working-directory: tests/visual
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
       - uses: dtolnay/rust-toolchain@master
       - uses: Swatinem/rust-cache@v2
         with:
           key: visual
       - name: Run visual test suite
         env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
           LIBGL_ALWAYS_SOFTWARE: "1"
-        run: xvfb-run -a ./scripts/test-visual.sh
+        run: ./scripts/test-visual.sh
       - name: Upload visual test artifacts
         if: always()
         uses: actions/upload-artifact@v4

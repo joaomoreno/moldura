@@ -4,6 +4,12 @@ set -u
 DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
 RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
 BOOT_DIR="${MOLDURA_BOOT_DIR:-/boot}"
+DISK_LIB="${MOLDURA_DISK_LIB:-/usr/lib/moldura/disk.sh}"
+
+if [ -r "$DISK_LIB" ]; then
+	# shellcheck source=/dev/null
+	. "$DISK_LIB"
+fi
 
 log_msg() {
 	printf 'S10data-mount: %s\n' "$1" >&2
@@ -24,11 +30,17 @@ resolve_data_dev() {
 		printf '%s' "${MOLDURA_DATA_DEV}"
 		return 0
 	fi
+	if command -v moldura_resolve_part >/dev/null 2>&1; then
+		if _resolved=$(moldura_resolve_part 6 "4d4f4c44-5552-4100-0000-000000000006" "MOLDURA_DATA"); then
+			printf '%s' "$_resolved"
+			return 0
+		fi
+	fi
 	_has_blkid=0
 	if command -v blkid >/dev/null 2>&1; then
 		_has_blkid=1
 	fi
-	for _cand in /dev/mmcblk0p6 /dev/vda6; do
+	for _cand in /dev/mmcblk0p6 /dev/sda6 /dev/vda6; do
 		if [ -b "$_cand" ]; then
 			if [ "$_has_blkid" -eq 1 ]; then
 				_lbl=$(blkid -s LABEL -o value "$_cand" 2>/dev/null || true)
@@ -57,6 +69,10 @@ resolve_data_dev() {
 }
 
 split_disk_and_part() {
+	if command -v moldura_split_disk_and_part >/dev/null 2>&1; then
+		moldura_split_disk_and_part "$1"
+		return $?
+	fi
 	_dev="$1"
 	case "$_dev" in
 		/dev/mmcblk*p[0-9]*|/dev/nvme*p[0-9]*|/dev/loop*p[0-9]*)
@@ -64,7 +80,7 @@ split_disk_and_part() {
 			PART_NUM="${_dev##*p}"
 			return 0
 			;;
-		/dev/vd[a-z][0-9]*|/dev/sd[a-z][0-9]*|/dev/hd[a-z][0-9]*)
+		/dev/vd[a-z]*[0-9]*|/dev/sd[a-z]*[0-9]*|/dev/hd[a-z]*[0-9]*)
 			PART_NUM="${_dev##*[a-z]}"
 			DISK_DEV="${_dev%"$PART_NUM"}"
 			return 0

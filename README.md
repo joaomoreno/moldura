@@ -37,7 +37,7 @@ End-to-end walkthrough rendered with `--show-touches` touch indicators (blue fin
 
 - **Raspberry Pi 4 Model B** (`aarch64`)
 - **Touch display** (HDMI or DSI touch panel supported by Linux DRM/KMS and `evdev`)
-- **microSD card** (≥ 8 GB recommended; `/data` expands to fill remaining space on first boot)
+- **microSD card or USB flash drive** (≥ 8 GB recommended; RPi4 USB boot supported; `/data` expands to fill remaining space on first boot)
 - **Power supply** (5V / 3A USB-C)
 - **Network:** Ethernet or onboard Wi-Fi
 
@@ -80,7 +80,9 @@ Fetch the pinned Buildroot LTS release (`scripts/buildroot.version`, currently `
 
 - **Disk & runtime:** A clean Buildroot build requires roughly **25–30 GB** of free disk space and **30–60 minutes** on a modern multi-core machine (faster with `BR2_DL_DIR` and `BR2_CCACHE_DIR` populated).
 - **Outputs:** Written under `output/<board>/images/` (e.g. `output/rpi4/images/sdcard.img`).
-- **Flashing & setup:** See [`docs/flashing-and-setup.md`](docs/flashing-and-setup.md) once available for SD card flashing, `wifi.conf`, and `moldura.conf` configuration.
+- **CI & Releases:** Pushing to `main` or a PR runs `.github/workflows/ci.yml` (fmt, clippy, tests, aarch64 cross-check, shell lint, and visual tests). Pushing a `v*` tag triggers `.github/workflows/image.yml` to build the full `rpi4` and `qemu` images, upload artifacts, and publish a GitHub Release with `sdcard.img.xz`, `SHA256SUMS`, and signed OTA bundles.
+- **One-command macOS deploy:** Flash a USB stick or SD card directly from GitHub Releases or Actions artifacts with `./scripts/deploy-macos.sh` (see [`docs/flashing-and-setup.md`](docs/flashing-and-setup.md)).
+- **Flashing & setup:** See [`docs/flashing-and-setup.md`](docs/flashing-and-setup.md) for SD card / USB stick flashing, `wifi.conf`, and `moldura.conf` configuration.
 
 ---
 

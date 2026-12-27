@@ -295,7 +295,7 @@ export function initSettings({ showToast, onStatusLoaded }) {
       dataStatusBanner.textContent = "Storage is mounted read-only. Photo uploads and settings changes cannot be saved.";
       dataStatusBanner.classList.remove("hidden");
     } else if (st.data_status === "failed") {
-      dataStatusBanner.textContent = "Data partition failed to mount. Check SD card health.";
+      dataStatusBanner.textContent = "Data partition failed to mount. Check storage device health.";
       dataStatusBanner.classList.remove("hidden");
     } else {
       dataStatusBanner.classList.add("hidden");

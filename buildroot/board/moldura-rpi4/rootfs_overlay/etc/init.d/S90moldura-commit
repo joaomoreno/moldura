@@ -5,10 +5,27 @@ DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
 RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
 UPDATE_DIR="${DATA_DIR}/update"
 STATUS_FILE="${UPDATE_DIR}/status.json"
-CFG_DEV="${MOLDURA_CFG_DEV:-/dev/mmcblk0p1}"
+DISK_LIB="${MOLDURA_DISK_LIB:-/usr/lib/moldura/disk.sh}"
 CFG_MNT="${MOLDURA_CFG_MNT:-/tmp/moldura-cfg-commit}"
 API_STATUS_URL="${MOLDURA_API_STATUS_URL:-http://127.0.0.1/api/status}"
 LOG_FILE="/tmp/moldura-commit.log"
+
+if [ -r "$DISK_LIB" ]; then
+    # shellcheck source=/dev/null
+    . "$DISK_LIB"
+fi
+
+resolve_cfg_dev() {
+    if [ -n "${MOLDURA_CFG_DEV:-}" ]; then
+        printf '%s\n' "${MOLDURA_CFG_DEV}"
+        return 0
+    fi
+    if command -v moldura_resolve_part >/dev/null 2>&1; then
+        moldura_resolve_part 1 "4d4f4c44-5552-4100-0000-000000000001" "MOLDURA_CFG"
+        return $?
+    fi
+    return 1
+}
 
 log_msg() {
     printf '%s S90moldura-commit: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf 'boot')" "$1" >> "$LOG_FILE"
@@ -77,8 +94,14 @@ commit_autoboot() {
         _part=2
     fi
 
+    _cfg_dev="$(resolve_cfg_dev || true)"
+    if [ -z "$_cfg_dev" ]; then
+        log_msg "error: could not resolve MOLDURA_CFG partition"
+        return 1
+    fi
+
     mkdir -p "$CFG_MNT"
-    mount -t vfat -o rw "$CFG_DEV" "$CFG_MNT"
+    mount -t vfat -o rw "$_cfg_dev" "$CFG_MNT"
     _tmp="${CFG_MNT}/autoboot.txt.tmp"
     printf '[all]\ntryboot_a_b=1\nboot_partition=%s\n' "$_part" > "$_tmp"
     sync "$_tmp" 2>/dev/null || sync

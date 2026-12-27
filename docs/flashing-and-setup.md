@@ -1,6 +1,6 @@
 # Building, Flashing, and Setting Up Moldura
 
-This guide covers building the Raspberry Pi 4 SD card image, flashing it, configuring Wi-Fi and display options, and recovering the data partition.
+This guide covers building the Raspberry Pi 4 image, flashing it to a **USB stick** (with RPi4 USB boot enabled) or **microSD card**, configuring Wi-Fi and display options, and recovering the data partition.
 
 ---
 
@@ -43,12 +43,12 @@ make -C buildroot-src O=output/rpi4 BR2_EXTERNAL="$PWD/buildroot"
 ## 3. Flashing `sdcard.img`
 
 > **Warning: Reflashing erases all photos.**
-> Flashing `sdcard.img` overwrites the entire SD card, including the `MOLDURA_DATA` partition where your uploaded photos and thumbnails live.
+> Flashing `sdcard.img` overwrites the entire USB stick or SD card, including the `MOLDURA_DATA` partition where your uploaded photos and thumbnails live.
 >
 > - To back up or migrate photos before reflashing, download a ZIP archive from the web UI (**Export**).
 > - To upgrade Moldura on an already-running frame without losing photos, use the built-in **OTA update** feature instead of reflashing.
 
-Flash `output/rpi4/images/sdcard.img` to your microSD card (replace `/dev/sdX` with your actual SD card device):
+Flash `output/rpi4/images/sdcard.img` to your USB stick or microSD card (replace `/dev/sdX` with your actual target block device):
 
 ```sh
 sudo dd if=output/rpi4/images/sdcard.img of=/dev/sdX bs=4M conv=fsync status=progress
@@ -57,11 +57,28 @@ sync
 
 You can also use Raspberry Pi Imager ("Use custom" image) or `bmaptool`.
 
+### Automated Deploy on macOS (USB stick or SD card)
+
+Use the single-command macOS deploy script to download the latest GitHub Release (or GitHub Actions build artifact), verify its SHA-256 checksum, flash an external USB drive or SD card, and optionally pre-configure Wi-Fi and hostname:
+
+```sh
+# Download latest release and interactively pick an external USB drive or SD card
+./scripts/deploy-macos.sh
+
+# Download a specific tag and pre-configure Wi-Fi + hostname
+./scripts/deploy-macos.sh --tag v0.1.0 --hostname livingroom --wifi-ssid MyWiFi --wifi-psk MyPassword --wifi-country US
+
+# Download directly from the latest successful GitHub Actions build (requires `gh`)
+./scripts/deploy-macos.sh --from-actions
+```
+
+> **Note:** Do not leave two Moldura-flashed drives (for example, both an SD card and a USB stick) attached to the Pi at the same time—they share the same partition labels and `PARTUUID`s.
+
 ---
 
 ## 4. Configuration (`MOLDURA_CFG` Partition)
 
-After flashing, re-insert the SD card into your computer. The first FAT32 partition is labeled **`MOLDURA_CFG`** (mounted at `/boot` at runtime) and contains `moldura.conf`, `wifi.conf`, and `config.txt`.
+After flashing, re-insert the USB stick or SD card into your computer. The first FAT16 partition is labeled **`MOLDURA_CFG`** (mounted at `/boot` at runtime) and contains `moldura.conf`, `wifi.conf`, and `config.txt`.
 
 ### `moldura.conf`
 
@@ -132,16 +149,18 @@ If Wi-Fi is not configured or cannot connect, connect to the fallback hotspot sh
 
 ## 7. Boot Time & Recommended RPi4 EEPROM Settings
 
-For fastest boot on Raspberry Pi 4, configure the bootloader EEPROM to skip unnecessary network/USB boot probes and try SD boot first:
+For fastest boot on Raspberry Pi 4, configure the bootloader EEPROM to skip unnecessary network/PXE probes and try only the storage device(s) you use. (`BOOT_ORDER` is read right-to-left: `1` = SD card, `4` = USB mass storage, `f` = restart.)
 
 1. Check or update EEPROM config on a Pi OS environment with `sudo rpi-eeprom-config --edit`:
    ```ini
    BOOT_UART=0
    WAKE_ON_GPIO=1
    POWER_OFF_ON_HALT=0
-   BOOT_ORDER=0xf1
+   BOOT_ORDER=0xf14
    ```
-   (`BOOT_ORDER=0xf1` boots directly from SD card `1` and restarts `f` on failure without waiting for USB/PXE timeouts.)
+   - `BOOT_ORDER=0xf14` tries USB stick (`4`) first, then SD card (`1`), then restarts (`f`).
+   - `BOOT_ORDER=0xf4` boots directly from USB stick only (fastest USB boot, skips SD/PXE).
+   - `BOOT_ORDER=0xf1` boots directly from SD card only (fastest SD boot, skips USB/PXE).
 2. To measure userspace boot timing after boot, inspect `/tmp/moldura-display.log`, `/tmp/network-up.log`, and `dmesg` timestamps.
 
 ---
@@ -152,8 +171,8 @@ On every boot, `S10data-mount` runs `e2fsck` on the `MOLDURA_DATA` ext4 partitio
 
 If the data partition is unrecoverable (`data-status = failed`), Moldura **never** formats it automatically so your photos are never wiped without consent. To explicitly authorize reformatting `MOLDURA_DATA`:
 
-1. Power off the frame and insert the SD card into a computer.
+1. Power off the frame and insert the USB stick or SD card into a computer.
 2. Create an empty file named `FORMAT_DATA` in the root of the **`MOLDURA_CFG`** partition (which mounts at `/boot`).
-3. Re-insert the SD card and power on the frame.
+3. Re-insert the drive and power on the frame.
 
 On boot, `S10data-mount` sees `status=failed` and `/boot/FORMAT_DATA`, formats `MOLDURA_DATA` as a fresh ext4 filesystem, mounts it read-write, and removes `FORMAT_DATA` so subsequent boots are normal.

@@ -1,17 +1,17 @@
 # Raspberry Pi 4 Hardware Verification Checklist
 
-Use this checklist to validate a Moldura SD card image on real Raspberry Pi 4 (`aarch64`) hardware with a connected touch display.
+Use this checklist to validate a Moldura image on real Raspberry Pi 4 (`aarch64`) hardware with a connected touch display (booted from either a microSD card or a USB stick).
 
 ## 1. Cold-Boot Timing
 
-- [ ] Flash the image to an SD card and connect UART/console or observe the display.
+- [ ] Flash the image to an SD card or USB stick and connect UART/console or observe the display.
 - [ ] Measure **firmware stage** (power-on to kernel start, target ~1.5–2 s).
 - [ ] Measure **kernel-to-first-photo** (kernel start to first photo rendered by `moldura-display`, target `<= 2 s` once `/data` has photos).
 - [ ] Verify `moldura-display` starts immediately after `/data` mounts, without blocking on network/NTP or `moldura-web`.
 
 ## 2. First-Boot `/data` Grow & Power-Cut Recovery
 
-- [ ] On a fresh SD card, cut power mid-way through the first-boot online `/data` partition/filesystem grow (`MOLDURA_DATA`).
+- [ ] On a fresh SD card or USB stick, cut power mid-way through the first-boot online `/data` partition/filesystem grow (`MOLDURA_DATA`).
 - [ ] Power back on and verify `S10data-mount` re-runs/completes the grow cleanly without `e2fsck` auto-formatting or data loss, and `/run/moldura/data-status` reports `ok`.
 
 ## 3. 10x Sudden Power-Cut Stress Test

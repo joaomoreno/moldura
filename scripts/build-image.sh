@@ -9,7 +9,7 @@ usage() {
 Usage: $(basename "$0") [rpi4|qemu]
 
 Build a Moldura OS image using Buildroot.
-  rpi4   Build Raspberry Pi 4 SD card image (default)
+  rpi4   Build Raspberry Pi 4 SD card / USB image (default)
   qemu   Build QEMU aarch64 test image
 
 Environment variables:
