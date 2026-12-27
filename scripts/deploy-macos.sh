@@ -38,17 +38,19 @@ KEEP_DOWNLOAD=0
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [options]
+Usage: $(basename "$0") [options] [image-path]
 
-Download a Moldura Raspberry Pi 4 image from GitHub Releases or GitHub Actions
-artifacts and flash it on macOS to an external USB drive or SD card.
+Flash a Moldura Raspberry Pi 4 image on macOS to an external USB drive or SD
+card, either from a local .img/.img.xz file or by downloading from GitHub
+Releases or GitHub Actions artifacts.
 
 Source options (default: latest GitHub Release, or latest Actions artifact if no release):
+  [image-path]            Flash a local .img or .img.xz file instead of downloading
+  --image <path>          Same as [image-path] (also accepts --image=<path>)
   --repo <owner/repo>     GitHub repository (default: ${REPO})
   --tag <vX.Y.Z>          Download sdcard.img.xz from a specific GitHub Release tag
   --from-actions          Download moldura-rpi4-artifacts from latest successful Actions run
   --run <run-id>          Download moldura-rpi4-artifacts from a specific Actions run ID
-  --image <path>          Flash a local .img or .img.xz file instead of downloading
 
 Target & safety options:
   --disk <diskN>          Target external disk (e.g. disk4 or /dev/disk4); skips picker
@@ -92,8 +94,20 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         --image)
+            if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+                echo "error: --image requires a file path" >&2
+                exit 1
+            fi
             LOCAL_IMAGE="$2"
             shift 2
+            ;;
+        --image=*)
+            LOCAL_IMAGE="${1#--image=}"
+            if [ -z "$LOCAL_IMAGE" ]; then
+                echo "error: --image requires a file path" >&2
+                exit 1
+            fi
+            shift
             ;;
         --disk)
             DISK_ARG="$2"
@@ -135,13 +149,27 @@ while [ "$#" -gt 0 ]; do
             KEEP_DOWNLOAD=1
             shift
             ;;
-        *)
+        -*)
             echo "error: unknown option: $1" >&2
             usage >&2
             exit 1
             ;;
+        *)
+            if [ -n "$LOCAL_IMAGE" ]; then
+                echo "error: unexpected extra argument: $1 (image already set to '$LOCAL_IMAGE')" >&2
+                usage >&2
+                exit 1
+            fi
+            LOCAL_IMAGE="$1"
+            shift
+            ;;
     esac
 done
+
+if [ -n "$LOCAL_IMAGE" ] && { [ -n "$TAG" ] || [ "$FROM_ACTIONS" -eq 1 ] || [ -n "$RUN_ID" ]; }; then
+    echo "error: cannot combine a local image path with --tag, --from-actions, or --run" >&2
+    exit 1
+fi
 
 if [ "$(uname -s)" != "Darwin" ]; then
     echo "error: $(basename "$0") must be run on macOS (Darwin)." >&2

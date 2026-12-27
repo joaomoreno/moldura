@@ -70,6 +70,10 @@ Use the single-command macOS deploy script to download the latest GitHub Release
 
 # Download directly from the latest successful GitHub Actions build (requires `gh`)
 ./scripts/deploy-macos.sh --from-actions
+
+# Flash a local .img or .img.xz file
+./scripts/deploy-macos.sh path/to/sdcard.img.xz
+# (or equivalently: ./scripts/deploy-macos.sh --image path/to/sdcard.img.xz)
 ```
 
 > **Note:** Do not leave two Moldura-flashed drives (for example, both an SD card and a USB stick) attached to the Pi at the same time—they share the same partition labels and `PARTUUID`s.
