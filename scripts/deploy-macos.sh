@@ -219,6 +219,52 @@ download_from_actions() {
         echo "error: no successful Image & Release workflow run found for ${REPO}" >&2
         exit 1
     fi
+
+    local artifact_info artifact_id artifact_bytes artifact_mb token redirect_url zip_path attempt rc
+    artifact_info="$(gh api "repos/${REPO}/actions/runs/${rid}/artifacts" \
+        --jq '.artifacts[] | select(.name == "moldura-rpi4-artifacts" and (.expired | not)) | "\(.id) \(.size_in_bytes)"' \
+        2>/dev/null | head -n 1 || true)"
+    artifact_id="$(printf '%s\n' "$artifact_info" | awk '{print $1}')"
+    artifact_bytes="$(printf '%s\n' "$artifact_info" | awk '{print $2}')"
+
+    token="$(gh auth token 2>/dev/null || true)"
+    if [ -n "$artifact_id" ] && [ -n "$token" ] && command -v curl >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1; then
+        artifact_mb="$(awk -v b="${artifact_bytes:-0}" 'BEGIN { printf "%.1f MB", b / 1048576 }')"
+        echo "==> Downloading moldura-rpi4-artifacts (${artifact_mb}) from Actions run ${rid}..."
+        zip_path="${WORK_DIR}/moldura-rpi4-artifacts.zip"
+        attempt=1
+        while [ "$attempt" -le 3 ]; do
+            redirect_url="$(curl -fsS -o /dev/null -w '%{redirect_url}' \
+                -H "Authorization: Bearer ${token}" \
+                -H "Accept: application/vnd.github+json" \
+                "https://api.github.com/repos/${REPO}/actions/artifacts/${artifact_id}/zip" || true)"
+            rc=1
+            if [ -n "$redirect_url" ]; then
+                rc=0
+                curl -fL -C - --progress-bar \
+                    --connect-timeout 15 --speed-time 30 --speed-limit 1024 \
+                    "$redirect_url" -o "$zip_path" || rc=$?
+            fi
+            if [ "$rc" -eq 0 ]; then
+                echo "==> Extracting moldura-rpi4-artifacts..."
+                unzip -oq "$zip_path" -d "$WORK_DIR"
+                rm -f "$zip_path"
+                return 0
+            fi
+            if [ "$rc" -eq 33 ]; then
+                rm -f "$zip_path"
+            fi
+            if [ "$attempt" -lt 3 ]; then
+                echo "==> Download stalled or failed (attempt ${attempt}/3); retrying..." >&2
+                sleep 2
+            fi
+            attempt=$((attempt + 1))
+        done
+        rm -f "$zip_path"
+        echo "error: failed to download moldura-rpi4-artifacts from Actions run ${rid}" >&2
+        exit 1
+    fi
+
     echo "==> Downloading moldura-rpi4-artifacts from Actions run ${rid}..."
     gh run download "$rid" -R "$REPO" -n "moldura-rpi4-artifacts" -D "$WORK_DIR"
 }
