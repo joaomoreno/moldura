@@ -82,7 +82,7 @@ Use the single-command macOS deploy script to download the latest GitHub Release
 
 ## 4. Configuration (`MOLDURA_CFG` Partition)
 
-After flashing, re-insert the USB stick or SD card into your computer. The first FAT16 partition is labeled **`MOLDURA_CFG`** (mounted at `/boot` at runtime) and contains `moldura.conf`, `wifi.conf`, and `config.txt`.
+After flashing, re-insert the USB stick or SD card into your computer. The first FAT16 partition is labeled **`MOLDURA_CFG`** (mounted read-only at `/boot` at runtime) and contains `moldura.conf`, `wifi.conf`, `autoboot.txt` (A/B slot selector, do not edit), and `README.txt`. Display/boot settings (`config.txt`, `usercfg.txt`) live on the **`BOOT_A`** partition instead; see [Display Configuration](#5-display-configuration-usercfgtxt).
 
 ### `moldura.conf`
 
@@ -100,11 +100,15 @@ ROTATION=0
 
 # Optional override for the OTA update feed URL
 #UPDATE_URL=
+
+# Cap for the automatically chosen display mode (WIDTHxHEIGHT or native)
+#MAX_RESOLUTION=1920x1200
 ```
 
 - **`HOSTNAME`**: Sets the system hostname and mDNS address (`http://<hostname>.local`). Use unique hostnames if you run multiple frames on the same network.
 - **`ROTATION`**: Rotates the slideshow output (`0`, `90`, `180`, `270`) for portrait or inverted mounting.
 - **`ADMIN_PIN`**: When set, protects administrative and upload endpoints in the web UI.
+- **`MAX_RESOLUTION`**: The frame uses the screen's preferred mode unless it has more pixels than this cap (default `1920x1200`, compared by pixel count so portrait panels are unaffected). 4K TVs are therefore driven at 1080p, which keeps the Pi 4 GPU smooth. Set `native` to always use the preferred mode.
 
 ### `wifi.conf`
 
@@ -121,22 +125,16 @@ If `wifi.conf` is left unconfigured and Ethernet is not connected, Moldura start
 
 ---
 
-## 5. Display Configuration (`config.txt`)
+## 5. Display Configuration (`usercfg.txt`)
 
-`config.txt` on `MOLDURA_CFG` configures the Raspberry Pi 4 VC4/V3D KMS driver:
+The Raspberry Pi firmware reads `config.txt` from the active boot slot (**`BOOT_A`**, or `BOOT_B` after an update), not from `MOLDURA_CFG`. `config.txt` is replaced by every OTA update, so put your own settings in **`usercfg.txt`** on the same partition: it is included at the end of `config.txt`, and OTA updates copy it from the running slot to the new slot.
 
-- **HDMI (default):** Works out of the box with `dtoverlay=vc4-kms-v3d,cma-256`.
-  If the frame boots faster than your TV/monitor powers on, uncomment:
-  ```ini
-  hdmi_force_hotplug=1
-  hdmi_group=1
-  hdmi_mode=16
-  ```
-- **Official Raspberry Pi 7-inch DSI touchscreen:** Uncomment:
-  ```ini
-  dtoverlay=vc4-kms-dsi-7inch
-  ```
-- **Portrait mounting:** Set `ROTATION=90` or `ROTATION=270` in `moldura.conf`.
+- **HDMI (default):** Works out of the box with `dtoverlay=vc4-kms-v3d,cma-256`. If the frame boots before your TV/monitor powers on, the display is picked up automatically when it appears; for panels that never report hotplug, uncomment `hdmi_force_hotplug=1` in `usercfg.txt`.
+- **Original Raspberry Pi 7" DSI touch display:** detected automatically (`display_auto_detect=1`). If not, uncomment `dtoverlay=vc4-kms-dsi-7inch` in `usercfg.txt`.
+- **Raspberry Pi Touch Display 2:** uncomment `dtoverlay=vc4-kms-dsi-ili9881-7inch` (or `-5inch`) in `usercfg.txt`.
+- **USB-touch HDMI panels:** need no overlay; touch is handled by the HID multitouch driver.
+- **Portrait mounting:** Set `ROTATION=90` or `ROTATION=270` in `moldura.conf` (touch input is rotated to match).
+- **Brightness:** DSI panels with a backlight are dimmed in hardware; HDMI screens use a software overlay and DPMS screen-off at 0%.
 
 ---
 
@@ -165,7 +163,28 @@ For fastest boot on Raspberry Pi 4, configure the bootloader EEPROM to skip unne
    - `BOOT_ORDER=0xf14` tries USB stick (`4`) first, then SD card (`1`), then restarts (`f`).
    - `BOOT_ORDER=0xf4` boots directly from USB stick only (fastest USB boot, skips SD/PXE).
    - `BOOT_ORDER=0xf1` boots directly from SD card only (fastest SD boot, skips USB/PXE).
-2. To measure userspace boot timing after boot, inspect `/tmp/moldura-display.log`, `/tmp/network-up.log`, and `dmesg` timestamps.
+2. **Update the EEPROM if it is older than 2021-12-02.** OTA updates need `tryboot_a_b` support and are refused with a clear error on older bootloaders. Check with `vcgencmd bootloader_version` and update with `sudo rpi-eeprom-update -a` from Raspberry Pi OS (or the Raspberry Pi Imager "Bootloader" image).
+3. To measure userspace boot timing after boot, inspect `/tmp/moldura-display.log`, `/tmp/network-up.log`, and `dmesg` timestamps.
+
+---
+
+## 7a. Hardware Checklist
+
+- **Power supply:** use the official 5.1 V / 3 A USB-C supply. Under-voltage causes throttling and SD card corruption; the frame watches the firmware's under-voltage flag and shows a warning banner in the web UI (`undervoltage_detected` in `GET /api/status`).
+- **Storage:** a high-endurance microSD card or a USB SSD/stick (USB boot needs `BOOT_ORDER` above).
+- **Cooling:** a heatsink or ventilated case; the Pi throttles at 80 °C inside closed frames.
+- **Clock:** the Pi has no RTC. The frame restores its last known time from `/data/.clock` at boot and syncs via NTP when online; night dimming waits for a real NTP sync.
+- **Serial console (bring-up):** a 3.3 V USB-UART adapter on GPIO14/15 (pins 8/10) gives a login shell at 115200 baud.
+
+## 7b. Developer Images (SSH)
+
+Release images have no SSH server. For bring-up and debugging, build a developer image:
+
+```sh
+MOLDURA_DEV=1 ./scripts/build-image.sh rpi4   # output/rpi4-dev/images/sdcard.img
+```
+
+It adds Dropbear SSH, `strace`, `evtest`, and the libdrm test tools (`modetest`). Put your public key(s) in a file named **`authorized_keys`** in the root of `MOLDURA_CFG`, then `ssh root@moldura.local`. Host keys are regenerated on every boot (read-only rootfs), so use `-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null`. **Never ship developer images.**
 
 ---
 

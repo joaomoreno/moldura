@@ -6,8 +6,8 @@
 - **Depends on:** 008, 011, 012, 013, 014, 019, 020
 - **Blocks:** None
 - **Owned paths:** cross-cutting fix (coordinated contract changes). Touches:
-  - `buildroot/board/moldura-rpi4/` (kernel fragment, `config.txt`, `usercfg.txt`, `autoboot.txt`, `genimage.cfg`, `post-build.sh`, `post-image.sh`, `kernel-required.config`, rootfs overlay scripts)
-  - `buildroot/configs/moldura_rpi4_defconfig`, `buildroot/configs/moldura_rpi4_dev.fragment`, `buildroot/package/moldura/moldura.mk`
+  - `buildroot/board/moldura-rpi4/` (kernel fragment, `config.txt`, `usercfg.txt`, `autoboot.txt`, `genimage.cfg`, `post-build.sh`, `post-image.sh`, `kernel-required.config`, `dev.fragment`, rootfs overlay scripts incl. `slots.sh`, `clock.sh`, `power.sh`, `S16power-monitor`, `e2fsck.conf`)
+  - `buildroot/configs/moldura_rpi4_defconfig`, `buildroot/board/moldura-rpi4/dev.fragment`, `buildroot/package/moldura/moldura.mk`
   - `crates/moldura-web/src/bin/moldura-reboot.rs`, `crates/moldura-web/src/routes.rs`, `crates/moldura-core/src/paths.rs`
   - `crates/moldura-display/src/{brightness,backend/drm}.rs`
   - `scripts/{build-image.sh,check-kernel-config.sh,test-os-scripts.sh}`, `.github/workflows/ci.yml`

@@ -9,7 +9,7 @@
 | Decision | Choice |
 | --- | --- |
 | **OS & Fast Boot** | Custom Buildroot Linux (`BR2_EXTERNAL`, pinned LTS release), read-only SquashFS rootfs, `tmpfs` for `/tmp`, `/run`, `/var`, and a separate writable ext4 `/data`. Target: firmware stage (~1.5–2 s) **+ ≤ 2 s kernel-to-first-photo**. `moldura-display` starts as soon as `/data` is mounted. Network (Ethernet + Wi-Fi), NTP, and `moldura-web` (`nice -n 10`) start asynchronously. |
-| **Partition Layout (frozen at first release)** | 6-partition GPT: `MOLDURA_CFG` (user-editable FAT: `autoboot.txt`, `wifi.conf`, `moldura.conf`), `BOOT_A`/`BOOT_B`, `ROOTFS_A`/`ROOTFS_B`, `MOLDURA_DATA`. The A/B slots enable safe **OTA updates over Wi-Fi/Ethernet** through RPi `tryboot` (signed bundles, resumable download, automatic rollback) without reflashing, which would erase photos. See [008](008-buildroot-base-rpi4-image.md) and [019](019-ota-updates-ab-tryboot.md). |
+| **Partition Layout (frozen at first release)** | 6-partition GPT: `MOLDURA_CFG` (user-editable FAT: `autoboot.txt`, `wifi.conf`, `moldura.conf`), `BOOT_A`/`BOOT_B` (firmware, kernel, DTBs, `config.txt`, `cmdline.txt` with the slot's own `root=PARTUUID`, user overrides in `usercfg.txt` carried over by OTA), `ROOTFS_A`/`ROOTFS_B`, `MOLDURA_DATA`. The A/B slots enable safe **OTA updates over Wi-Fi/Ethernet** through RPi `tryboot` (signed bundles, resumable download, automatic rollback) without reflashing, which would erase photos. See [008](008-buildroot-base-rpi4-image.md) and [019](019-ota-updates-ab-tryboot.md). |
 | **Power-Loss Safety** | Safe to cut power at any instant. Read-only OS, filesystem-only photo storage (no database), and atomic writes (`tmp` → `fsync` → `rename` → `fsync` parent dir). Two-phase thumb-then-photo commit. **Single writer** (`moldura-web` holds a `flock`). An `e2fsck` policy that never auto-formats. Online, re-runnable first-boot grow. Startup cleanup of `.tmp/` and orphan thumbs. |
 | **Reliability** | Hardware watchdog (`bcm2835_wdt`) and `panic=5`. Display liveness heartbeat with supervisor respawn. OOM priorities that protect the display. Disk-headroom checks. Waits for a display and handles hotplug instead of crash-looping. An on-screen status overlay for network and storage errors. |
 | **Process Split & Privileges** | Two Rust binaries in one Cargo workspace (lib + bin crates), sharing `moldura-core`. `moldura-display`: DRM/KMS + GLES + `evdev`, plus a desktop `winit`/`glutin` dev mode. `moldura-web`: Axum + SIMD image processor + embedded web UI + `mdns-sd`. **Both run as unprivileged users**, and `moldura-web` binds port 80 via `ip_unprivileged_port_start`. |
@@ -37,18 +37,22 @@ Inside `MOLDURA_DATA_DIR`. **Single writer: `moldura-web`**, except `display.jso
 - `wifi.conf`: Wi-Fi credentials from the web setup flow (`020`). `/boot/wifi.conf` overrides it.
 - `.session-key`: HMAC key for PIN sessions (`021`).
 - `update/`: OTA spool (`downloaded/`, `pending/`) and `status.json` (`019`). In-progress downloads resume from `.tmp/update-<version>.mup.part`.
+- `.clock`: root-owned marker whose mtime is the last known wall-clock time (no RTC); restored at boot and refreshed every 15 min by `S10data-mount` (`022`).
 
 Inside `MOLDURA_RUN_DIR` (tmpfs):
 - `display.json`: `{ "width": u32, "height": u32, "rotation_deg": u16 }`, written by `moldura-display`.
 - `display.heartbeat`: touched at least every 5 s by `moldura-display`. The supervisor respawns the display if it is older than 30 s.
 - `time-synced`: empty marker touched once NTP has synced (the RPi4 has no RTC).
+- `undervoltage`: empty marker created by `S16power-monitor` once the firmware reports under-voltage; sticky until reboot (`022`).
 - `network.json`: `NetworkStatus` (`state`, `interface`, `ssid`, `ip`, `hostname`, `ap`), written by `network-up`/`ap-fallback`.
 - `data-status`: `ok` | `readonly` | `failed`, written by `S10data-mount`.
 - `wifi-scan.json`: cached scan results (`020`).
 
 ### 2. Boot Config (`/boot` = `MOLDURA_CFG` FAT partition, mounted read-only)
 - `wifi.conf`: `SSID=`, `PSK=`, `COUNTRY=` (CRLF and BOM tolerated).
-- `moldura.conf`: whitelisted `KEY=VALUE` lines, parsed and never sourced: `HOSTNAME` (default `moldura`), `ROTATION` (`0|90|180|270`), `ADMIN_PIN` (optional), `UPDATE_URL` (optional OTA feed override).
+- `moldura.conf`: whitelisted `KEY=VALUE` lines, parsed and never sourced: `HOSTNAME` (default `moldura`), `ROTATION` (`0|90|180|270`), `ADMIN_PIN` (optional), `UPDATE_URL` (optional OTA feed override), `MAX_RESOLUTION` (`WIDTHxHEIGHT` | `native`, default `1920x1200` by pixel count; exported as `MOLDURA_MAX_RESOLUTION` to `moldura-display`, `022`).
+- `autoboot.txt`: `[all] tryboot_a_b=1 boot_partition=<committed 2|3>` + `[tryboot] boot_partition=<trial 2|3>`. Written only by `moldura-update` (arm trial) and `S90moldura-commit` (commit), by remounting `/boot` rw in place (`019`, `022`).
+- `authorized_keys`: root's SSH keys, developer images only (`MOLDURA_DEV=1`, `022`).
 - `FORMAT_DATA`: opt-in marker that reformats `/data` **only** if it is unrecoverable (`data-status = failed`).
 
 ### 3. Photo Filename, ID & Sorting
@@ -63,7 +67,7 @@ Inside `MOLDURA_RUN_DIR` (tmpfs):
 - `DELETE /api/photos/:id` → `204` / `404`
 - `GET /photos/:id`, `GET /thumbs/:id` → `200 image/jpeg`, `Cache-Control: public, max-age=31536000, immutable`
 - `GET /api/config` → `200 AppConfig`. `PUT /api/config` → `200 AppConfig`. Numeric values are clamped; malformed `HH:MM`, an unknown timezone, or bad types return `400 { error }`.
-- `GET /api/status` → `200 { display, display_known, photo_count, storage_total_bytes, storage_free_bytes, uptime_secs, hostname, network, data_status, time_synced, version }`
+- `GET /api/status` → `200 { display, display_known, photo_count, storage_total_bytes, storage_free_bytes, uptime_secs, hostname, network, data_status, time_synced, undervoltage_detected, version }`
 - `GET /api/session` → `{ pin_required, authenticated }`. `POST /api/session { pin }` → `204` + cookie / `401` / `429`. `DELETE /api/session` (`021`).
 - `GET /api/export.zip`: streamed store-only ZIP of all photos (`021`).
 - `GET /api/wifi`, `GET /api/wifi/scan`, `PUT /api/wifi { ssid, psk, country }` (`020`).
@@ -101,6 +105,8 @@ flowchart TD
 
     I017["017: QEMU aarch64 Full-OS Tests"]
     I019["019: OTA Updates over Wi-Fi (tryboot A/B)"]
+
+    I022["022: Real-Hardware Bring-Up Fixes"]
 
     I001 --> I002
     I001 --> I003
@@ -150,6 +156,10 @@ flowchart TD
     I012 --> I019
     I014 --> I019
     I018 --> I019
+
+    I019 --> I022
+    I020 --> I022
+    I013 --> I022
 ```
 
 ---
@@ -179,6 +189,7 @@ flowchart TD
 | 021 | [Web Security & Export](021-web-security-and-export.md) | 3 | Web | 012 | — | `crates/moldura-web/src/{auth,export}.rs`, `fuzz/`, `docs/security.md` |
 | 017 | [QEMU aarch64 Full-OS Tests](017-qemu-aarch64-os-virtualization-tests.md) | 4 | Buildroot / QEMU | 014 | — | `buildroot/configs/moldura_qemu_aarch64_defconfig`, `buildroot/board/moldura-qemu-aarch64/`, `scripts/test-qemu.sh` |
 | 019 | [OTA Updates over Wi-Fi (tryboot A/B)](019-ota-updates-ab-tryboot.md) | 4 | OS + Web | 008, 012, 014, 018 | — | `crates/moldura-web/src/{update,update_client}.rs`, `moldura-update`, `init.d/{S30moldura-updater,S90moldura-commit}`, `scripts/make-update-bundle.sh`, `docs/updating.md` |
+| 022 | [Real-Hardware Bring-Up Fixes](022-real-hardware-bringup.md) | 5 | OS + Display + Web | 008, 011, 012, 013, 014, 019, 020 | — | cross-cutting (see issue) |
 
 > [!NOTE]
 > **Shared append-only files:** `Cargo.toml`/`Cargo.lock` (dependency lines) and `buildroot/configs/moldura_rpi4_defconfig` (`014` adds `BR2_PACKAGE_MOLDURA=y`; `020` adds `hostapd`/`dnsmasq`). Every other path has exactly one owner. All agents must follow [../AGENTS.md](../AGENTS.md) for branching, **commit-and-push-often**, testing, and the quality-gate matrix.
@@ -202,3 +213,5 @@ flowchart TD
 5. **Wave 4 (full-OS):**
    - `017` boots the image in QEMU with power-cut, corruption, and hang injection.
    - `019` ships OTA updates on the A/B slots reserved by `008`.
+6. **Wave 5 (real hardware):**
+   - `022` fixes what QEMU cannot catch: kernel config (DRM_VC4), Wi-Fi firmware, tryboot reboot/slots, display/backlight, clock, power.

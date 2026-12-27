@@ -2,6 +2,20 @@
 
 Use this checklist to validate a Moldura image on real Raspberry Pi 4 (`aarch64`) hardware with a connected touch display (booted from either a microSD card or a USB stick).
 
+> Steps that need a shell (`kill`, `cat /run/moldura/...`) require a **developer image** (`MOLDURA_DEV=1 ./scripts/build-image.sh rpi4`, SSH with keys from `MOLDURA_CFG/authorized_keys`) or a 3.3 V USB-UART on GPIO14/15 (115200 baud). Release images have no SSH server. See [flashing-and-setup.md](flashing-and-setup.md#7b-developer-images-ssh).
+
+## 0. Bring-Up Basics
+
+- [ ] Build log shows `kernel config check passed` (post-image verifies `DRM_VC4`, `BRCMFMAC`, … against `kernel-required.config`).
+- [ ] Use the official 5.1 V / 3 A supply; `cat /run/moldura/undervoltage` must **not** exist and the web UI shows no under-voltage banner. With a weak supply/cable, the banner appears within ~5 s of the firmware flag.
+- [ ] `ls /dev/dri` shows `card0`/`card1` + `renderD128`; `/tmp/moldura-display.log` reports `DRM/KMS display ready` with the expected mode.
+- [ ] On a 4K TV, the log shows the preferred 2160p mode capped to 1080p (`MAX_RESOLUTION=native` restores 2160p).
+- [ ] Official 7" DSI display is auto-detected; Touch Display 2 works after enabling its overlay in `usercfg.txt` on `BOOT_A`.
+- [ ] DSI backlight: `/tmp/moldura-display.log` shows `discovered hardware backlight` (possibly ~30 s after start) and brightness changes are hardware, not overlay.
+- [ ] `ip link show wlan0` exists; Wi-Fi connects with `wifi.conf` and the setup hotspot starts without it.
+- [ ] Clock: after a reboot without network, `date` resumes at (or after) the last saved time instead of 1970.
+- [ ] Optional: Pi 400 / CM4 boot the same image.
+
 ## 1. Cold-Boot Timing
 
 - [ ] Flash the image to an SD card or USB stick and connect UART/console or observe the display.
@@ -49,7 +63,7 @@ Use this checklist to validate a Moldura image on real Raspberry Pi 4 (`aarch64`
 
 ## 7. Hung-Display Watchdog Respawn
 
-- [ ] SSH/console into the Pi and freeze the display process:
+- [ ] SSH (developer image) or serial console into the Pi and freeze the display process:
   ```sh
   kill -STOP "$(pidof moldura-display)"
   ```
@@ -59,5 +73,9 @@ Use this checklist to validate a Moldura image on real Raspberry Pi 4 (`aarch64`
 
 - [ ] Connect over Wi-Fi and trigger an update check (`POST /api/update/check` or Web UI).
 - [ ] Start downloading an update bundle; **toggle the Wi-Fi router off mid-download**, then turn it back on and verify the download **resumes** from `.tmp/update-<version>.mup.part`.
-- [ ] Install the verified bundle (`POST /api/update/install`), reboot into `tryboot` trial slot, and confirm it commits cleanly (`S90moldura-commit`).
+- [ ] Before installing: `cat /boot/autoboot.txt` shows `[all] boot_partition=2` and `[tryboot] boot_partition=3`.
+- [ ] Install the verified bundle (`POST /api/update/install`); the frame restarts via `moldura-reboot "0 tryboot"` into the trial slot. On the trial boot: `od -An -tx1 /proc/device-tree/chosen/bootloader/tryboot` is `00 00 00 01`, `/proc/cmdline` contains `root=PARTUUID=4d4f4c44-5552-4100-0000-000000000005`, and `/tmp/moldura-commit.log` reports the commit.
+- [ ] After commit, `/boot/autoboot.txt` shows `[all] boot_partition=3`, and a plain reboot stays on slot B. A second update goes back to slot A (`…0004`).
+- [ ] Display overlay customizations in `usercfg.txt` survive the update.
+- [ ] On a bootloader EEPROM older than 2021-12-02, installing fails with "Bootloader EEPROM too old for A/B updates".
 - [ ] Flash/stage a **deliberately broken bundle** (bad image or failing health check) in the trial slot and verify the Pi automatically **rolls back** to the previous working A/B slot with all `/data` photos preserved.
