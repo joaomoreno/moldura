@@ -16,8 +16,10 @@ MOLDURA_MSRV = 1.88.0
 MOLDURA_GIT_VERSION := $(shell git -C $(BR2_EXTERNAL_MOLDURA_PATH)/.. describe --tags --always --dirty 2>/dev/null || echo "$(MOLDURA_VERSION)")
 MOLDURA_BOARD_NAME ?= rpi4
 MOLDURA_DEFAULT_UPDATE_URL ?=
+MOLDURA_CARGO_TARGET_DIR ?= $(@D)/target
 
 MOLDURA_CARGO_ENV = \
+	CARGO_TARGET_DIR="$(MOLDURA_CARGO_TARGET_DIR)" \
 	MOLDURA_VERSION="$(MOLDURA_GIT_VERSION)" \
 	MOLDURA_BOARD="$(MOLDURA_BOARD_NAME)" \
 	MOLDURA_DEFAULT_UPDATE_URL="$(MOLDURA_DEFAULT_UPDATE_URL)"
@@ -77,10 +79,10 @@ define MOLDURA_BUILD_CMDS
 endef
 
 define MOLDURA_INSTALL_TARGET_CMDS
-	$(INSTALL) -D -m 0755 $(@D)/target/$(RUSTC_TARGET_NAME)/release/moldura-display \
+	$(INSTALL) -D -m 0755 $(MOLDURA_CARGO_TARGET_DIR)/$(RUSTC_TARGET_NAME)/release/moldura-display \
 		$(TARGET_DIR)/usr/bin/moldura-display
 	$(TARGET_STRIP) $(TARGET_DIR)/usr/bin/moldura-display
-	$(INSTALL) -D -m 0755 $(@D)/target/$(RUSTC_TARGET_NAME)/release/moldura-web \
+	$(INSTALL) -D -m 0755 $(MOLDURA_CARGO_TARGET_DIR)/$(RUSTC_TARGET_NAME)/release/moldura-web \
 		$(TARGET_DIR)/usr/bin/moldura-web
 	$(TARGET_STRIP) $(TARGET_DIR)/usr/bin/moldura-web
 endef

@@ -13,9 +13,12 @@ Build a Moldura OS image using Buildroot.
   qemu   Build QEMU aarch64 test image
 
 Environment variables:
-  BR2_DL_DIR       Buildroot download cache directory
-  BR2_CCACHE_DIR   Buildroot ccache directory
-  JOBS             Parallel make jobs (optional)
+  BR2_DL_DIR              Buildroot download cache directory
+  BR2_CCACHE_DIR          Buildroot ccache directory
+  MOLDURA_OUT_DIR         Custom Buildroot output directory (default: output/<board>)
+  MOLDURA_CARGO_TARGET_DIR  Persistent Cargo target directory for Moldura cross-builds
+  MOLDURA_INCREMENTAL     Set to 1 to skip defconfig and rebuild only moldura + rootfs/image
+  JOBS                    Parallel make jobs (optional)
 EOF
 }
 
@@ -45,7 +48,7 @@ fi
 
 "$SCRIPT_DIR/fetch-buildroot.sh"
 
-OUT_DIR="$REPO_ROOT/output/$BOARD"
+OUT_DIR="${MOLDURA_OUT_DIR:-$REPO_ROOT/output/$BOARD}"
 mkdir -p "$OUT_DIR"
 
 if [ -n "${BR2_DL_DIR:-}" ]; then
@@ -58,16 +61,31 @@ if [ -n "${BR2_CCACHE_DIR:-}" ]; then
     export BR2_CCACHE_DIR
 fi
 
+if [ -n "${MOLDURA_CARGO_TARGET_DIR:-}" ]; then
+    mkdir -p "$MOLDURA_CARGO_TARGET_DIR"
+    export MOLDURA_CARGO_TARGET_DIR
+fi
+
 MAKE_FLAGS=""
 if [ -n "${JOBS:-}" ]; then
     MAKE_FLAGS="-j$JOBS"
 fi
 
-echo "Configuring $DEFCONFIG in $OUT_DIR ..."
-make -C "$REPO_ROOT/buildroot-src" \
-    O="$OUT_DIR" \
-    BR2_EXTERNAL="$REPO_ROOT/buildroot" \
-    "$DEFCONFIG"
+if [ "${MOLDURA_INCREMENTAL:-0}" = "1" ] && [ -f "$OUT_DIR/.config" ]; then
+    echo "Incremental build in $OUT_DIR (rebuilding moldura + rootfs/image) ..."
+    # shellcheck disable=SC2086
+    make -C "$REPO_ROOT/buildroot-src" \
+        O="$OUT_DIR" \
+        BR2_EXTERNAL="$REPO_ROOT/buildroot" \
+        $MAKE_FLAGS \
+        moldura-dirclean moldura
+else
+    echo "Configuring $DEFCONFIG in $OUT_DIR ..."
+    make -C "$REPO_ROOT/buildroot-src" \
+        O="$OUT_DIR" \
+        BR2_EXTERNAL="$REPO_ROOT/buildroot" \
+        "$DEFCONFIG"
+fi
 
 echo "Building $BOARD image (this may take a while on a clean cache) ..."
 # shellcheck disable=SC2086

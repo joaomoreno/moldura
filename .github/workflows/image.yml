@@ -26,10 +26,16 @@ jobs:
     name: Build (${{ matrix.board }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       matrix:
         board: [rpi4, qemu]
+    env:
+      MOLDURA_OUT_DIR: /opt/moldura-out/${{ matrix.board }}
+      MOLDURA_CARGO_TARGET_DIR: ${{ github.workspace }}/.br-cargo-target-${{ matrix.board }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -71,20 +77,96 @@ jobs:
           toolchain: "1.88.0"
           targets: aarch64-unknown-linux-gnu
 
-      - name: Cache Buildroot downloads
+      - name: Restore Buildroot downloads cache
+        id: cache-dl
         if: steps.check.outputs.run == 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
-          path: |
-            ${{ env.BR2_DL_DIR }}
-            ${{ env.BR2_CCACHE_DIR }}
-          key: br-${{ matrix.board }}-${{ hashFiles('scripts/buildroot.version', 'buildroot/configs/*') }}
+          path: ${{ env.BR2_DL_DIR }}
+          key: br-dl-${{ hashFiles('scripts/buildroot.version', 'buildroot/configs/*', 'Cargo.lock') }}
           restore-keys: |
-            br-${{ matrix.board }}-
+            br-dl-
+
+      - name: Restore Buildroot ccache
+        id: cache-ccache
+        if: steps.check.outputs.run == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.BR2_CCACHE_DIR }}
+          key: br-ccache-${{ matrix.board }}-${{ hashFiles('scripts/buildroot.version', 'buildroot/configs/*', 'buildroot/board/*/linux-*.config') }}-${{ github.run_id }}
+          restore-keys: |
+            br-ccache-${{ matrix.board }}-${{ hashFiles('scripts/buildroot.version', 'buildroot/configs/*', 'buildroot/board/*/linux-*.config') }}-
+            br-ccache-${{ matrix.board }}-
+
+      - name: Restore Moldura Cargo target cache
+        id: cache-cargo
+        if: steps.check.outputs.run == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.MOLDURA_CARGO_TARGET_DIR }}
+          key: br-cargo-${{ matrix.board }}-${{ hashFiles('Cargo.lock', 'scripts/buildroot.version') }}-${{ github.run_id }}
+          restore-keys: |
+            br-cargo-${{ matrix.board }}-${{ hashFiles('Cargo.lock', 'scripts/buildroot.version') }}-
+            br-cargo-${{ matrix.board }}-
+
+      - name: Log in to GHCR
+        if: steps.check.outputs.run == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull pre-built Buildroot base layer
+        id: base-cache
+        if: steps.check.outputs.run == 'true'
+        run: |
+          OWNER_LOWER="$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
+          BASE_HASH="$(./scripts/br-base-cache.sh hash "${{ matrix.board }}")"
+          BASE_IMAGE="ghcr.io/${OWNER_LOWER}/moldura-br-base:${{ matrix.board }}-${BASE_HASH}"
+          echo "image=${BASE_IMAGE}" >> "$GITHUB_OUTPUT"
+          sudo mkdir -p "${MOLDURA_OUT_DIR}"
+          sudo chown -R "$(id -u):$(id -g)" "${MOLDURA_OUT_DIR}"
+          mkdir -p output
+          ln -sfn "${MOLDURA_OUT_DIR}" "output/${{ matrix.board }}"
+          if ./scripts/br-base-cache.sh pull "${BASE_IMAGE}" "${MOLDURA_OUT_DIR}"; then
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "hit=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build image
         if: steps.check.outputs.run == 'true'
+        env:
+          MOLDURA_INCREMENTAL: ${{ steps.base-cache.outputs.hit == 'true' && '1' || '0' }}
         run: ./scripts/build-image.sh "${{ matrix.board }}"
+
+      - name: Push pre-built Buildroot base layer
+        if: steps.check.outputs.run == 'true' && steps.base-cache.outputs.hit != 'true'
+        run: |
+          ./scripts/br-base-cache.sh push "${{ steps.base-cache.outputs.image }}" "${MOLDURA_OUT_DIR}" || \
+            echo "::warning::Failed to push GHCR Buildroot base cache"
+
+      - name: Save Buildroot downloads cache
+        if: always() && steps.check.outputs.run == 'true' && steps.cache-dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.BR2_DL_DIR }}
+          key: ${{ steps.cache-dl.outputs.cache-primary-key }}
+
+      - name: Save Buildroot ccache
+        if: always() && steps.check.outputs.run == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.BR2_CCACHE_DIR }}
+          key: ${{ steps.cache-ccache.outputs.cache-primary-key }}
+
+      - name: Save Moldura Cargo target cache
+        if: always() && steps.check.outputs.run == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.MOLDURA_CARGO_TARGET_DIR }}
+          key: ${{ steps.cache-cargo.outputs.cache-primary-key }}
 
       - name: Run QEMU OS tests
         if: steps.check.outputs.run == 'true' && matrix.board == 'qemu' && hashFiles('scripts/test-qemu.sh') != ''
