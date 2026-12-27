@@ -5,11 +5,30 @@ DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
 RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
 BOOT_DIR="${MOLDURA_BOOT_DIR:-/boot}"
 DISK_LIB="${MOLDURA_DISK_LIB:-/usr/lib/moldura/disk.sh}"
+CLOCK_LIB="${MOLDURA_CLOCK_LIB:-/usr/lib/moldura/clock.sh}"
+CLOCK_SAVE_SECS=900
 
 if [ -r "$DISK_LIB" ]; then
 	# shellcheck source=/dev/null
 	. "$DISK_LIB"
 fi
+if [ -r "$CLOCK_LIB" ]; then
+	# shellcheck source=/dev/null
+	. "$CLOCK_LIB"
+fi
+
+clock_file() {
+	printf '%s/.clock\n' "$DATA_DIR"
+}
+
+# No RTC: periodically record wall-clock time so the next boot can resume
+# from it (see moldura_clock_restore). Runs only while /data is mounted rw.
+clock_saver_loop() {
+	while sleep "$CLOCK_SAVE_SECS"; do
+		mountpoint -q "$DATA_DIR" 2>/dev/null || continue
+		moldura_clock_save "$(clock_file)" || true
+	done
+}
 
 log_msg() {
 	printf 'S10data-mount: %s\n' "$1" >&2
@@ -238,8 +257,17 @@ start() {
 
 	write_data_status "$status"
 
+	if [ "$status" = "ok" ] || [ "$status" = "readonly" ]; then
+		if command -v moldura_clock_restore >/dev/null 2>&1; then
+			moldura_clock_restore "$(clock_file)" || log_msg "could not restore clock from $(clock_file)"
+		fi
+	fi
+
 	if [ "$status" = "ok" ]; then
 		setup_data_dirs
+		if command -v moldura_clock_save >/dev/null 2>&1; then
+			clock_saver_loop </dev/null >/dev/null 2>&1 &
+		fi
 		if [ ! -f "${DATA_DIR}/.grown" ]; then
 			grow_data_partition "$DEV" "$DATA_DIR" >/tmp/data-grow.log 2>&1 &
 		fi
@@ -248,6 +276,9 @@ start() {
 
 stop() {
 	if mountpoint -q "$DATA_DIR" 2>/dev/null; then
+		if command -v moldura_clock_save >/dev/null 2>&1; then
+			moldura_clock_save "$(clock_file)" || true
+		fi
 		sync
 		umount "$DATA_DIR" || true
 	fi

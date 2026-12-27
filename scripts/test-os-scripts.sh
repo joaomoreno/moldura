@@ -116,6 +116,65 @@ check_eq "MAX_RESOLUTION garbage rejected" "$(conf_res 12x34x5)" "<unset>"
 check_eq "MAX_RESOLUTION zero rejected" "$(conf_res 0x720)" "<unset>"
 check_eq "MAX_RESOLUTION empty ignored" "$(conf_res '')" "<unset>"
 
+# --- clock persistence (no RTC) -------------------------------------------
+: > "$WORK/clock"
+touch -d @1800000000 "$WORK/clock"
+clock_restore_with_now() {
+    (
+        # shellcheck source=/dev/null
+        . "${OVERLAY}/usr/lib/moldura/clock.sh"
+        # shellcheck disable=SC2317,SC2329
+        date() {
+            case "$1" in
+                +%s) printf '%s\n' "$_fake_now" ;;
+                -s) printf '%s' "$2" > "$WORK/date-set" ;;
+            esac
+        }
+        _fake_now="$1"
+        rm -f "$WORK/date-set"
+        moldura_clock_restore "$WORK/clock" 2>/dev/null
+        cat "$WORK/date-set" 2>/dev/null || printf 'unchanged'
+    )
+}
+check_eq "clock restored when behind saved time" "$(clock_restore_with_now 1000)" "@1800000000"
+check_eq "clock left alone when ahead" "$(clock_restore_with_now 1900000000)" "unchanged"
+check_eq "missing clock file is a no-op" "$(rm -f "$WORK/clock"; clock_restore_with_now 1000)" "unchanged"
+: > "$WORK/clock2"
+touch -d @1700000000 "$WORK/clock2"
+(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/clock.sh"
+    # shellcheck disable=SC2317,SC2329
+    date() { printf '1000\n'; }
+    moldura_clock_save "$WORK/clock2"
+)
+check_eq "clock save never moves backwards" "$(stat -c %Y "$WORK/clock2")" "1700000000"
+(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/clock.sh"
+    moldura_clock_save "$WORK/clock2"
+)
+check "clock save records a newer time" test "$(stat -c %Y "$WORK/clock2")" -gt 1700000000
+check "e2fsck.conf tolerates the missing RTC" grep -q 'broken_system_clock = 1' "${OVERLAY}/etc/e2fsck.conf"
+
+# --- under-voltage monitor ------------------------------------------------
+mkdir -p "$WORK/hwmon/hwmon0" "$WORK/hwmon/hwmon1"
+printf 'cpu_thermal\n' > "$WORK/hwmon/hwmon0/name"
+printf 'rpi_volt\n' > "$WORK/hwmon/hwmon1/name"
+printf '0\n' > "$WORK/hwmon/hwmon1/in0_lcrit_alarm"
+# shellcheck source=/dev/null
+. "${OVERLAY}/usr/lib/moldura/power.sh"
+check_eq "rpi_volt hwmon found" "$(moldura_find_rpi_volt "$WORK/hwmon")" "$WORK/hwmon/hwmon1"
+check "no rpi_volt on non-Pi" sh -c ". '${OVERLAY}/usr/lib/moldura/power.sh'; ! moldura_find_rpi_volt '$WORK/hwmon-none'"
+if moldura_power_poll "$WORK/hwmon/hwmon1" "$WORK/undervoltage"; then not_ok "no alarm -> poll false"; else ok "no alarm -> poll false"; fi
+check "no marker without alarm" test ! -e "$WORK/undervoltage"
+printf '1\n' > "$WORK/hwmon/hwmon1/in0_lcrit_alarm"
+check "alarm -> poll true" moldura_power_poll "$WORK/hwmon/hwmon1" "$WORK/undervoltage"
+check "alarm creates marker" test -e "$WORK/undervoltage"
+printf '0\n' > "$WORK/hwmon/hwmon1/in0_lcrit_alarm"
+moldura_power_poll "$WORK/hwmon/hwmon1" "$WORK/undervoltage" || true
+check "marker is sticky after alarm clears" test -e "$WORK/undervoltage"
+
 # --- kernel config checker ------------------------------------------------
 printf 'CONFIG_A=y\nCONFIG_B=y|m\n' > "$WORK/req.config"
 printf 'CONFIG_A=y\nCONFIG_B=m\n' > "$WORK/good.config"
