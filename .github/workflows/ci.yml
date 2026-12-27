@@ -68,6 +68,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
       - run: cargo test -p moldura-display --no-default-features --locked
+      - name: Install DRM/GBM dev libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgbm-dev libdrm-dev libegl-dev
+      - run: cargo test -p moldura-display --no-default-features --features drm-backend --locked
 
   cross:
     name: Cross-compile (aarch64)

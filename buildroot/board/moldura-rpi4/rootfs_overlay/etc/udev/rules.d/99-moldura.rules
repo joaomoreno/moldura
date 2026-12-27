@@ -1,2 +1,6 @@
 SUBSYSTEM=="drm", GROUP="video", MODE="0660"
 SUBSYSTEM=="input", GROUP="input", MODE="0660"
+# Backlight drivers for DSI panels load asynchronously (udev coldplug), often
+# after S20moldura-display ran its one-shot permission fix-up. Let the video
+# group (moldura-display) control brightness/bl_power whenever one appears.
+SUBSYSTEM=="backlight", ACTION=="add", RUN+="/bin/sh -c 'chgrp video /sys%p/brightness /sys%p/bl_power 2>/dev/null; chmod g+w /sys%p/brightness /sys%p/bl_power 2>/dev/null; true'"

@@ -100,6 +100,22 @@ check "old EEPROM rejected" env MOLDURA_DT_ROOT="$WORK/dt-old" sh -c ". '${OVERL
 check "Pi without bootloader node rejected" env MOLDURA_DT_ROOT="$WORK/dt-pi-nobl" sh -c ". '${OVERLAY}/usr/lib/moldura/slots.sh'; ! moldura_eeprom_supports_tryboot"
 check "non-Pi (QEMU) not gated" env MOLDURA_DT_ROOT="$WORK/dt-qemu" sh -c ". '${OVERLAY}/usr/lib/moldura/slots.sh'; moldura_eeprom_supports_tryboot"
 
+# --- moldura.conf MAX_RESOLUTION ------------------------------------------
+conf_res() {
+    printf 'MAX_RESOLUTION=%s\r\n' "$1" > "$WORK/moldura.conf"
+    (
+        # shellcheck source=/dev/null
+        . "${OVERLAY}/usr/lib/moldura/conf.sh"
+        load_moldura_conf "$WORK/moldura.conf" 2>/dev/null
+        printf '%s' "${MOLDURA_MAX_RESOLUTION:-<unset>}"
+    )
+}
+check_eq "MAX_RESOLUTION WxH accepted" "$(conf_res 1280x720)" "1280x720"
+check_eq "MAX_RESOLUTION native accepted" "$(conf_res native)" "native"
+check_eq "MAX_RESOLUTION garbage rejected" "$(conf_res 12x34x5)" "<unset>"
+check_eq "MAX_RESOLUTION zero rejected" "$(conf_res 0x720)" "<unset>"
+check_eq "MAX_RESOLUTION empty ignored" "$(conf_res '')" "<unset>"
+
 # --- kernel config checker ------------------------------------------------
 printf 'CONFIG_A=y\nCONFIG_B=y|m\n' > "$WORK/req.config"
 printf 'CONFIG_A=y\nCONFIG_B=m\n' > "$WORK/good.config"

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Context, Result};
 use drm::control::{
     connector, crtc, framebuffer, property, Device as ControlDevice, Event as DrmEvent, Mode,
-    ModeTypeFlags, PageFlipFlags,
+    ModeFlags, ModeTypeFlags, PageFlipFlags,
 };
 use drm::Device as DrmDevice;
 use evdev::{AbsoluteAxisType, EventType, InputEvent, Key, Synchronization};
@@ -254,6 +254,7 @@ impl Drop for ActiveDrm {
 pub struct DrmBackend {
     info: DisplayInfo,
     rotation_deg: u16,
+    max_mode_pixels: Option<u64>,
     active: Option<ActiveDrm>,
     input: InputManager,
     power_on: bool,
@@ -264,8 +265,13 @@ pub struct DrmBackend {
 impl DrmBackend {
     pub fn new(rotation_deg: u16) -> Result<Self> {
         let normalized_rot = normalize_rotation(rotation_deg);
+        let max_mode_pixels = max_mode_pixels_from_env();
+        match max_mode_pixels {
+            Some(px) => info!("auto mode selection capped at {px} pixels (MOLDURA_MAX_RESOLUTION)"),
+            None => info!("auto mode selection uncapped (MOLDURA_MAX_RESOLUTION=native)"),
+        }
         let active = loop {
-            match try_open_active_drm() {
+            match try_open_active_drm(max_mode_pixels) {
                 Ok(Some(active)) => break active,
                 Ok(None) => {
                     warn!(
@@ -296,6 +302,7 @@ impl DrmBackend {
         Ok(Self {
             info,
             rotation_deg: normalized_rot,
+            max_mode_pixels,
             active: Some(active),
             input,
             power_on: true,
@@ -324,7 +331,7 @@ impl DisplayBackend for DrmBackend {
                 .is_none_or(|t| t.elapsed() >= DISPLAY_RETRY_INTERVAL);
             if should_retry {
                 self.last_discovery_attempt = Some(Instant::now());
-                match try_open_active_drm() {
+                match try_open_active_drm(self.max_mode_pixels) {
                     Ok(Some(active)) => {
                         let new_info =
                             compute_display_info(active.panel_w, active.panel_h, self.rotation_deg);
@@ -404,7 +411,7 @@ impl DisplayBackend for DrmBackend {
     }
 }
 
-fn try_open_active_drm() -> Result<Option<ActiveDrm>> {
+fn try_open_active_drm(max_mode_pixels: Option<u64>) -> Result<Option<ActiveDrm>> {
     let cards = discover_dri_cards_in(Path::new(DRI_DIR));
     if cards.is_empty() {
         return Ok(None);
@@ -447,7 +454,7 @@ fn try_open_active_drm() -> Result<Option<ActiveDrm>> {
                 continue;
             }
 
-            let Some(mode) = select_preferred_mode(conn.modes()) else {
+            let Some(mode) = select_mode(conn.modes(), max_mode_pixels) else {
                 continue;
             };
 
@@ -644,12 +651,118 @@ fn discover_dri_cards_in(dir: &Path) -> Vec<PathBuf> {
     cards.into_iter().map(|(_, path)| path).collect()
 }
 
-fn select_preferred_mode(modes: &[Mode]) -> Option<Mode> {
+/// Default cap for automatic mode selection: 1920x1200 worth of pixels.
+///
+/// 4K TVs often advertise 2160p as their preferred mode. Rendering the slideshow
+/// at that size quadruples GPU fill rate and scanout CMA use on the Pi 4 for no
+/// visible gain at photo-frame viewing distances. Pixel count (not width/height)
+/// is capped so natively portrait DSI panels (e.g. 720x1280) are unaffected.
+const DEFAULT_MAX_MODE_PIXELS: u64 = 1920 * 1200;
+
+/// Reads `MOLDURA_MAX_RESOLUTION` (`WIDTHxHEIGHT` or `native`; set from
+/// `MAX_RESOLUTION=` in `/boot/moldura.conf`).
+fn max_mode_pixels_from_env() -> Option<u64> {
+    match std::env::var("MOLDURA_MAX_RESOLUTION") {
+        Ok(v) => parse_max_resolution(&v).unwrap_or_else(|| {
+            warn!(value = %v, "invalid MOLDURA_MAX_RESOLUTION; using default 1920x1200");
+            Some(DEFAULT_MAX_MODE_PIXELS)
+        }),
+        Err(_) => Some(DEFAULT_MAX_MODE_PIXELS),
+    }
+}
+
+/// `None` = invalid value, `Some(None)` = no cap (`native`), `Some(Some(px))` = cap.
+fn parse_max_resolution(raw: &str) -> Option<Option<u64>> {
+    let v = raw.trim().to_ascii_lowercase();
+    if v.is_empty() {
+        return Some(Some(DEFAULT_MAX_MODE_PIXELS));
+    }
+    if v == "native" {
+        return Some(None);
+    }
+    let (w, h) = v.split_once('x')?;
+    let w: u64 = w.trim().parse().ok()?;
+    let h: u64 = h.trim().parse().ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some(Some(w * h))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ModeDesc {
+    w: u32,
+    h: u32,
+    refresh: u32,
+    preferred: bool,
+    interlaced: bool,
+}
+
+impl ModeDesc {
+    fn from_mode(m: &Mode) -> Self {
+        let (w, h) = m.size();
+        Self {
+            w: u32::from(w),
+            h: u32::from(h),
+            refresh: m.vrefresh(),
+            preferred: m.mode_type().contains(ModeTypeFlags::PREFERRED),
+            interlaced: m.flags().contains(ModeFlags::INTERLACE),
+        }
+    }
+
+    fn pixels(&self) -> u64 {
+        u64::from(self.w) * u64::from(self.h)
+    }
+}
+
+fn select_mode(modes: &[Mode], max_pixels: Option<u64>) -> Option<Mode> {
+    let descs: Vec<ModeDesc> = modes.iter().map(ModeDesc::from_mode).collect();
+    let idx = select_mode_index(&descs, max_pixels)?;
+    let chosen = modes[idx];
+    let pref = descs.iter().position(|d| d.preferred).unwrap_or(0);
+    if idx != pref {
+        info!(
+            "preferred mode {}x{}@{} exceeds the resolution cap; using {}x{}@{}",
+            descs[pref].w,
+            descs[pref].h,
+            descs[pref].refresh,
+            descs[idx].w,
+            descs[idx].h,
+            descs[idx].refresh
+        );
+    }
+    Some(chosen)
+}
+
+/// Picks the connector's preferred mode unless it exceeds `max_pixels`; then the
+/// largest progressive mode within the cap, favouring the preferred aspect ratio
+/// and a refresh rate close to 60 Hz. Falls back to the preferred mode.
+fn select_mode_index(modes: &[ModeDesc], max_pixels: Option<u64>) -> Option<usize> {
+    if modes.is_empty() {
+        return None;
+    }
+    let pref_idx = modes.iter().position(|m| m.preferred).unwrap_or(0);
+    let pref = modes[pref_idx];
+    let Some(max) = max_pixels else {
+        return Some(pref_idx);
+    };
+    if pref.pixels() <= max {
+        return Some(pref_idx);
+    }
+
+    let pref_aspect = f64::from(pref.w) / f64::from(pref.h.max(1));
     modes
         .iter()
-        .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-        .or_else(|| modes.first())
-        .copied()
+        .enumerate()
+        .filter(|(_, m)| !m.interlaced && m.pixels() <= max && m.w > 0 && m.h > 0)
+        .max_by_key(|(_, m)| {
+            let aspect = f64::from(m.w) / f64::from(m.h);
+            let same_aspect = (aspect - pref_aspect).abs() < 0.02;
+            let refresh_penalty = m.refresh.abs_diff(60);
+            (same_aspect, m.pixels(), std::cmp::Reverse(refresh_penalty))
+        })
+        .map(|(i, _)| i)
+        .or(Some(pref_idx))
 }
 
 fn normalize_rotation(rotation_deg: u16) -> u16 {
@@ -1130,6 +1243,83 @@ mod tests {
 
     fn syn_report() -> InputEvent {
         InputEvent::new(EventType::SYNCHRONIZATION, Synchronization::SYN_REPORT.0, 0)
+    }
+
+    fn md(w: u32, h: u32, refresh: u32, preferred: bool) -> ModeDesc {
+        ModeDesc {
+            w,
+            h,
+            refresh,
+            preferred,
+            interlaced: false,
+        }
+    }
+
+    #[test]
+    fn parses_max_resolution_values() {
+        assert_eq!(parse_max_resolution("1920x1080"), Some(Some(1920 * 1080)));
+        assert_eq!(parse_max_resolution(" 1280X720 "), Some(Some(1280 * 720)));
+        assert_eq!(parse_max_resolution("native"), Some(None));
+        assert_eq!(
+            parse_max_resolution(""),
+            Some(Some(DEFAULT_MAX_MODE_PIXELS))
+        );
+        assert_eq!(parse_max_resolution("0x1080"), None);
+        assert_eq!(parse_max_resolution("big"), None);
+        assert_eq!(parse_max_resolution("1920"), None);
+    }
+
+    #[test]
+    fn keeps_preferred_mode_within_cap() {
+        let modes = [md(1920, 1080, 60, false), md(1280, 800, 60, true)];
+        assert_eq!(
+            select_mode_index(&modes, Some(DEFAULT_MAX_MODE_PIXELS)),
+            Some(1)
+        );
+        // Portrait DSI panel (e.g. Touch Display 2) is not affected by the cap.
+        let portrait = [md(720, 1280, 60, true)];
+        assert_eq!(
+            select_mode_index(&portrait, Some(DEFAULT_MAX_MODE_PIXELS)),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn caps_4k_preferred_mode_to_1080p60_same_aspect() {
+        let mut interlaced_1080 = md(1920, 1080, 60, false);
+        interlaced_1080.interlaced = true;
+        let modes = [
+            md(3840, 2160, 30, true),
+            md(4096, 2160, 24, false),
+            interlaced_1080,
+            md(1920, 1080, 50, false),
+            md(1920, 1080, 60, false),
+            md(1920, 1200, 60, false),
+            md(1280, 720, 60, false),
+        ];
+        // 1920x1200 fits the cap but has a different aspect ratio than 16:9 2160p.
+        assert_eq!(
+            select_mode_index(&modes, Some(DEFAULT_MAX_MODE_PIXELS)),
+            Some(4)
+        );
+        // native = no cap
+        assert_eq!(select_mode_index(&modes, None), Some(0));
+        // explicit 720p cap
+        assert_eq!(select_mode_index(&modes, Some(1280 * 720)), Some(6));
+    }
+
+    #[test]
+    fn falls_back_to_preferred_or_first_mode() {
+        assert_eq!(select_mode_index(&[], Some(1)), None);
+        // nothing fits the cap -> preferred
+        let modes = [md(3840, 2160, 60, false), md(2560, 1440, 60, true)];
+        assert_eq!(select_mode_index(&modes, Some(100)), Some(1));
+        // no preferred flag -> first mode
+        let modes = [md(1024, 600, 60, false), md(800, 480, 60, false)];
+        assert_eq!(
+            select_mode_index(&modes, Some(DEFAULT_MAX_MODE_PIXELS)),
+            Some(0)
+        );
     }
 
     #[test]

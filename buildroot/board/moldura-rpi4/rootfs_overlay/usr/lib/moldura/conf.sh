@@ -53,6 +53,18 @@ moldura_valid_hostname() {
 	return 0
 }
 
+moldura_valid_resolution() {
+	case "$1" in
+		native|NATIVE) return 0 ;;
+	esac
+	_res_w="${1%%[xX]*}"
+	_res_h="${1#*[xX]}"
+	[ "$_res_w" != "$1" ] || return 1
+	case "$_res_w" in ''|*[!0-9]*) return 1 ;; esac
+	case "$_res_h" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$_res_w" -gt 0 ] && [ "$_res_h" -gt 0 ]
+}
+
 load_moldura_conf() {
 	_conf_file="${1:-/boot/moldura.conf}"
 
@@ -60,6 +72,7 @@ load_moldura_conf() {
 	MOLDURA_ROTATION="0"
 	unset MOLDURA_ADMIN_PIN
 	unset MOLDURA_UPDATE_URL
+	unset MOLDURA_MAX_RESOLUTION
 
 	if [ -r "$_conf_file" ]; then
 		_bom=$(printf '\357\273\277')
@@ -118,6 +131,17 @@ load_moldura_conf() {
 					if [ -n "$_val" ]; then
 						MOLDURA_UPDATE_URL="$_val"
 						export MOLDURA_UPDATE_URL
+					fi
+					;;
+				MAX_RESOLUTION)
+					_val=$(moldura_trim_ws "$_val")
+					if [ -z "$_val" ]; then
+						:
+					elif moldura_valid_resolution "$_val"; then
+						MOLDURA_MAX_RESOLUTION="$_val"
+						export MOLDURA_MAX_RESOLUTION
+					else
+						moldura_conf_log "invalid MAX_RESOLUTION '$_val'; using default"
 					fi
 					;;
 				*)

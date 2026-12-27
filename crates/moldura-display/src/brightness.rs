@@ -7,6 +7,15 @@ use moldura_core::{parse_hhmm, AppConfig};
 /// Default Linux sysfs backlight directory.
 pub const DEFAULT_SYS_BACKLIGHT_ROOT: &str = "/sys/class/backlight";
 
+/// While no usable hardware backlight is active, re-scan sysfs every this many
+/// `update()` calls (~1 s each). Backlight drivers for DSI panels are loaded
+/// asynchronously by udev and can appear after `moldura-display` starts.
+const RESCAN_EVERY_UPDATES: u32 = 30;
+
+/// How many times a backlight whose writes failed (e.g. `EACCES` before the udev
+/// permission rule ran) is retried before giving up on it for good.
+const MAX_FAILED_BACKLIGHT_RETRIES: u32 = 5;
+
 /// Computed brightness state for the current frame.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BrightnessOutput {
@@ -33,53 +42,47 @@ struct HardwareBacklight {
 #[derive(Debug)]
 pub struct BrightnessController {
     backlight: Option<HardwareBacklight>,
+    sys_backlight_root: PathBuf,
+    updates_since_rescan: u32,
+    failed_retries_left: u32,
 }
 
 impl BrightnessController {
     /// Scans `sys_backlight_root` (typically `/sys/class/backlight`) for the first
     /// backlight device containing readable `max_brightness` (> 0) and `brightness` files.
+    ///
+    /// If none is usable yet, `update()` keeps re-scanning periodically.
     pub fn discover(sys_backlight_root: &Path) -> Self {
-        let Ok(entries) = fs::read_dir(sys_backlight_root) else {
-            return Self { backlight: None };
-        };
-
-        let mut dirs: Vec<PathBuf> = entries
-            .filter_map(|entry| entry.ok().map(|e| e.path()))
-            .collect();
-        dirs.sort();
-
-        for dir in dirs {
-            let max_path = dir.join("max_brightness");
-            let brightness_path = dir.join("brightness");
-            if !max_path.is_file() || !brightness_path.is_file() {
-                continue;
-            }
-            let Ok(raw_max) = fs::read_to_string(&max_path) else {
-                continue;
-            };
-            let Ok(max_brightness) = raw_max.trim().parse::<u32>() else {
-                continue;
-            };
-            if max_brightness == 0 {
-                continue;
-            }
-
-            tracing::info!(
-                device = %dir.display(),
-                max_brightness,
-                "discovered hardware backlight"
-            );
-            return Self {
-                backlight: Some(HardwareBacklight {
-                    brightness_path,
-                    max_brightness,
-                    last_written: None,
-                    write_failed: false,
-                }),
-            };
+        Self {
+            backlight: scan_backlight(sys_backlight_root),
+            sys_backlight_root: sys_backlight_root.to_path_buf(),
+            updates_since_rescan: 0,
+            failed_retries_left: MAX_FAILED_BACKLIGHT_RETRIES,
         }
+    }
 
-        Self { backlight: None }
+    /// Re-scans sysfs while no usable hardware backlight is active (rate limited).
+    fn maybe_rescan(&mut self) {
+        if self.has_hardware_backlight() {
+            self.updates_since_rescan = 0;
+            return;
+        }
+        self.updates_since_rescan += 1;
+        if self.updates_since_rescan < RESCAN_EVERY_UPDATES {
+            return;
+        }
+        self.updates_since_rescan = 0;
+
+        let previously_failed = self.backlight.as_ref().is_some_and(|b| b.write_failed);
+        if previously_failed {
+            if self.failed_retries_left == 0 {
+                return;
+            }
+            self.failed_retries_left -= 1;
+        }
+        if let Some(found) = scan_backlight(&self.sys_backlight_root) {
+            self.backlight = Some(found);
+        }
     }
 
     /// Returns `true` if a usable hardware backlight was discovered and has not failed writes.
@@ -100,6 +103,8 @@ impl BrightnessController {
         time_is_synced: bool,
         wake_override: bool,
     ) -> BrightnessOutput {
+        self.maybe_rescan();
+
         let in_night_dim = time_is_synced
             && config.night_dim.enabled
             && !wake_override
@@ -152,6 +157,46 @@ impl BrightnessController {
             screen_on,
         }
     }
+}
+
+fn scan_backlight(sys_backlight_root: &Path) -> Option<HardwareBacklight> {
+    let entries = fs::read_dir(sys_backlight_root).ok()?;
+
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    dirs.sort();
+
+    for dir in dirs {
+        let max_path = dir.join("max_brightness");
+        let brightness_path = dir.join("brightness");
+        if !max_path.is_file() || !brightness_path.is_file() {
+            continue;
+        }
+        let Ok(raw_max) = fs::read_to_string(&max_path) else {
+            continue;
+        };
+        let Ok(max_brightness) = raw_max.trim().parse::<u32>() else {
+            continue;
+        };
+        if max_brightness == 0 {
+            continue;
+        }
+
+        tracing::info!(
+            device = %dir.display(),
+            max_brightness,
+            "discovered hardware backlight"
+        );
+        return Some(HardwareBacklight {
+            brightness_path,
+            max_brightness,
+            last_written: None,
+            write_failed: false,
+        });
+    }
+
+    None
 }
 
 fn scale_brightness(effective_pct: u8, max_brightness: u32) -> u32 {
@@ -339,6 +384,64 @@ mod tests {
         let mut perms = fs::metadata(&brightness_file).unwrap().permissions();
         perms.set_mode(0o644);
         fs::set_permissions(&brightness_file, perms).unwrap();
+    }
+
+    #[test]
+    fn picks_up_backlight_that_appears_after_startup() {
+        let tmp = tempdir().unwrap();
+        let mut ctrl = BrightnessController::discover(tmp.path());
+        assert!(!ctrl.has_hardware_backlight());
+
+        let cfg = AppConfig {
+            brightness_pct: 50,
+            ..AppConfig::default()
+        };
+
+        // Driver loads later (udev coldplug of the DSI panel backlight module).
+        let dev = create_mock_backlight(tmp.path(), "rpi_backlight", "100\n", "100\n");
+
+        for _ in 0..RESCAN_EVERY_UPDATES - 1 {
+            let out = ctrl.update(&cfg, time(12, 0), true, false);
+            assert!(out.software_dim_alpha > 0.0, "still software dimming");
+        }
+        let out = ctrl.update(&cfg, time(12, 0), true, false);
+        assert!(ctrl.has_hardware_backlight());
+        assert_eq!(out.software_dim_alpha, 0.0);
+        assert_eq!(fs::read_to_string(dev.join("brightness")).unwrap(), "50");
+    }
+
+    #[test]
+    fn retries_failed_backlight_after_permissions_are_fixed() {
+        let tmp = tempdir().unwrap();
+        let dev = create_mock_backlight(tmp.path(), "rpi_backlight", "255\n", "255\n");
+        let brightness_file = dev.join("brightness");
+        let set_mode = |mode| {
+            let mut perms = fs::metadata(&brightness_file).unwrap().permissions();
+            perms.set_mode(mode);
+            fs::set_permissions(&brightness_file, perms).unwrap();
+        };
+        set_mode(0o444);
+
+        let mut ctrl = BrightnessController::discover(tmp.path());
+        let cfg = AppConfig {
+            brightness_pct: 100,
+            ..AppConfig::default()
+        };
+        if fs::write(&brightness_file, "1").is_ok() {
+            // Running as root: permission bits are not enforced; nothing to test.
+            set_mode(0o644);
+            return;
+        }
+        ctrl.update(&cfg, time(12, 0), true, false);
+        assert!(!ctrl.has_hardware_backlight());
+
+        // udev rule fixes the permissions.
+        set_mode(0o644);
+        for _ in 0..RESCAN_EVERY_UPDATES {
+            ctrl.update(&cfg, time(12, 0), true, false);
+        }
+        assert!(ctrl.has_hardware_backlight());
+        assert_eq!(fs::read_to_string(&brightness_file).unwrap(), "255");
     }
 
     #[test]
