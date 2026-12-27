@@ -94,7 +94,7 @@ start_qemu() {
         -device virtio-tablet-pci \
         -device i6300esb \
         -netdev "user,id=net0,hostfwd=tcp::${HTTP_PORT}-:80" \
-        -device virtio-net-pci,netdev=net0 \
+        -device virtio-net-pci,netdev=net0,romfile= \
         -qmp "unix:${QMP_SOCK},server,nowait" \
         -serial "unix:${SERIAL_SOCK},server,nowait" \
         -display none \
