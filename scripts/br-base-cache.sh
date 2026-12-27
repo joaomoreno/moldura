@@ -90,6 +90,22 @@ cmd_pull() {
         rm -f "$ts_ref"
     fi
 
+    # Provide a minimal stub Makefile for stripped linux-* build directories so
+    # Buildroot's LINUX_RUN_DEPMOD target-finalize hook (`make -C linux-* -s
+    # kernelrelease`) resolves the target kernel release instead of returning
+    # empty and making depmod fall back to the host's `uname -r`.
+    if [ -d "$out_dir/target/lib/modules" ]; then
+        local krel linux_dir
+        krel="$(find "$out_dir/target/lib/modules" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | head -n 1)"
+        if [ -n "$krel" ]; then
+            for linux_dir in "$out_dir"/build/linux-*; do
+                if [ -d "$linux_dir" ] && [ ! -f "$linux_dir/Makefile" ]; then
+                    printf '.PHONY: kernelrelease\nkernelrelease:\n\t@echo %s\n' "$krel" > "$linux_dir/Makefile"
+                fi
+            done
+        fi
+    fi
+
     echo "==> Extracted Buildroot base cache into $out_dir"
 }
 
