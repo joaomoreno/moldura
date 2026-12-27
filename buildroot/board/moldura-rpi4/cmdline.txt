@@ -1,1 +1,1 @@
-quiet loglevel=3 rootwait ro root=PARTUUID=4d4f4c44-5552-4100-0000-000000000004 rootfstype=squashfs panic=5 console=serial0,115200
+quiet loglevel=3 logo.nologo vt.global_cursor_default=0 rootwait ro root=PARTUUID=4d4f4c44-5552-4100-0000-000000000004 rootfstype=squashfs panic=5 console=serial0,115200

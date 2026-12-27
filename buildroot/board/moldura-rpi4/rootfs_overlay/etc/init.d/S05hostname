@@ -5,14 +5,10 @@ CONF_LIB="/usr/lib/moldura/conf.sh"
 RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
 
 start() {
-	if [ -r /etc/sysctl.conf ]; then
-		sysctl -p /etc/sysctl.conf >/dev/null 2>&1 || true
-	fi
-
 	mkdir -p "$RUN_DIR"
 	chmod 0755 "$RUN_DIR"
 
-	if [ -r "$CONF_LIB" ]; then
+	if [ -r /boot/moldura.conf ] && [ -r "$CONF_LIB" ]; then
 		# shellcheck disable=SC1090
 		. "$CONF_LIB"
 		load_moldura_conf

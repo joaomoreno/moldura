@@ -33,6 +33,21 @@ setup_backlight_perms() {
 	done
 }
 
+setup_device_perms() {
+	for _dev in /dev/dri/*; do
+		if [ -e "$_dev" ]; then
+			chgrp video "$_dev" 2>/dev/null || true
+			chmod 0660 "$_dev" 2>/dev/null || true
+		fi
+	done
+	for _ev in /dev/input/event*; do
+		if [ -e "$_ev" ]; then
+			chgrp input "$_ev" 2>/dev/null || true
+			chmod 0660 "$_ev" 2>/dev/null || true
+		fi
+	done
+}
+
 set_oom_score() {
 	_pid="$1"
 	_score="$2"
@@ -135,6 +150,7 @@ start() {
 	export MOLDURA_DATA_DIR MOLDURA_RUN_DIR
 
 	setup_backlight_perms
+	setup_device_perms
 
 	if [ ! -x "$BIN" ]; then
 		log_msg "binary $BIN not found or not executable"

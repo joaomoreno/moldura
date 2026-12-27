@@ -5,6 +5,12 @@ kernel=kernel8.img
 # Fast boot
 disable_splash=1
 boot_delay=0
+boot_delay_ms=0
+initial_turbo=30
+force_eeprom_read=0
+disable_poe_fan=1
+camera_auto_detect=0
+dtparam=audio=off
 
 # Graphics (VC4/V3D KMS + CMA budget for GLES textures)
 dtoverlay=vc4-kms-v3d,cma-256

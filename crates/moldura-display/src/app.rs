@@ -792,11 +792,11 @@ fn run_with_backend(cfg: DisplayConfig) -> Result<()> {
         backend.make_current()?;
         let view = runtime.state.render_view();
         r.render(&view, runtime.software_dim_alpha);
-        r.prefetch(&runtime.state.prefetch_photos());
         if let Some(path) = cfg.screenshot_path.as_deref() {
             backend.maybe_save_screenshot(path);
         }
         backend.swap_buffers()?;
+        r.prefetch(&runtime.state.prefetch_photos());
         runtime.needs_render = false;
     }
 

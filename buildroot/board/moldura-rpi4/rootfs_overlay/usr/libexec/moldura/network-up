@@ -115,8 +115,6 @@ write_wpa_conf() {
 }
 
 try_wifi() {
-	[ -d /sys/class/net/wlan0 ] || return 2
-
 	_wifi_cfg=""
 	if [ -r "${BOOT_DIR}/wifi.conf" ] && load_wifi_conf "${BOOT_DIR}/wifi.conf"; then
 		_wifi_cfg="${BOOT_DIR}/wifi.conf"
@@ -125,6 +123,14 @@ try_wifi() {
 	fi
 
 	[ -n "$_wifi_cfg" ] || return 2
+
+	# Wait briefly for wlan0 if brcmfmac is still loading asynchronously via udevd
+	_wlan_tries=0
+	while [ ! -d /sys/class/net/wlan0 ] && [ "$_wlan_tries" -lt 25 ]; do
+		sleep 0.2 2>/dev/null || sleep 1
+		_wlan_tries=$((_wlan_tries + 1))
+	done
+	[ -d /sys/class/net/wlan0 ] || return 2
 
 	if [ -n "${WIFI_COUNTRY:-}" ] && command -v iw >/dev/null 2>&1; then
 		iw reg set "$WIFI_COUNTRY" >/dev/null 2>&1 || true

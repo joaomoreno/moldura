@@ -24,7 +24,25 @@ resolve_data_dev() {
 		printf '%s' "${MOLDURA_DATA_DEV}"
 		return 0
 	fi
+	_has_blkid=0
 	if command -v blkid >/dev/null 2>&1; then
+		_has_blkid=1
+	fi
+	for _cand in /dev/mmcblk0p6 /dev/vda6; do
+		if [ -b "$_cand" ]; then
+			if [ "$_has_blkid" -eq 1 ]; then
+				_lbl=$(blkid -s LABEL -o value "$_cand" 2>/dev/null || true)
+				if [ "$_lbl" = "MOLDURA_DATA" ]; then
+					printf '%s' "$_cand"
+					return 0
+				fi
+			else
+				printf '%s' "$_cand"
+				return 0
+			fi
+		fi
+	done
+	if [ "$_has_blkid" -eq 1 ]; then
 		_by_blkid=$(blkid -L MOLDURA_DATA 2>/dev/null || true)
 		if [ -n "$_by_blkid" ] && [ -b "$_by_blkid" ]; then
 			printf '%s' "$_by_blkid"
@@ -35,12 +53,6 @@ resolve_data_dev() {
 		readlink -f /dev/disk/by-label/MOLDURA_DATA
 		return 0
 	fi
-	for _cand in /dev/mmcblk0p6 /dev/vda6; do
-		if [ -b "$_cand" ]; then
-			printf '%s' "$_cand"
-			return 0
-		fi
-	done
 	return 1
 }
 
@@ -127,6 +139,15 @@ ensure_dir_attrs() {
 }
 
 setup_data_dirs() {
+	_stats=$(stat -c '%U:%G:%a' \
+		"$DATA_DIR" \
+		"${DATA_DIR}/photos" \
+		"${DATA_DIR}/thumbs" \
+		"${DATA_DIR}/.tmp" 2>/dev/null || printf '')
+	_expected=$(printf 'moldura-web:moldura:2775\nmoldura-web:moldura:2750\nmoldura-web:moldura:2750\nmoldura-web:moldura:2750')
+	if [ "$_stats" = "$_expected" ]; then
+		return 0
+	fi
 	ensure_dir_attrs "$DATA_DIR" "moldura-web:moldura" "2775"
 	ensure_dir_attrs "${DATA_DIR}/photos" "moldura-web:moldura" "2750"
 	ensure_dir_attrs "${DATA_DIR}/thumbs" "moldura-web:moldura" "2750"
