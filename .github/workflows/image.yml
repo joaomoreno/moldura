@@ -68,6 +68,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         if: steps.check.outputs.run == 'true'
         with:
+          toolchain: "1.88.0"
           targets: aarch64-unknown-linux-gnu
 
       - name: Cache Buildroot downloads
