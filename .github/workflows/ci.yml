@@ -102,7 +102,6 @@ jobs:
   visual:
     name: Visual Tests
     runs-on: ubuntu-latest
-    if: hashFiles('scripts/test-visual.sh') != ''
     steps:
       - uses: actions/checkout@v4
       - name: Install Xvfb, Mesa llvmpipe, and test media tools
