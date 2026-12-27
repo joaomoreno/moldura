@@ -66,6 +66,10 @@ log() {
 
 fail() {
     printf '[test-qemu] FAIL: %s\n' "$1" >&2
+    if [ -s "$TMP_ROOT/qemu.stderr.log" ]; then
+        printf '[test-qemu] QEMU stderr:\n' >&2
+        tail -n 30 "$TMP_ROOT/qemu.stderr.log" >&2 || true
+    fi
     if [ -f "$SERIAL_LOG" ]; then
         printf '[test-qemu] Last 30 lines of serial log:\n' >&2
         tail -n 30 "$SERIAL_LOG" >&2 || true
@@ -98,13 +102,15 @@ start_qemu() {
         >"$TMP_ROOT/qemu.stdout.log" 2>"$TMP_ROOT/qemu.stderr.log" &
     QEMU_PID=$!
 
-    _tries=50
+    _tries=100
     while [ "$_tries" -gt 0 ]; do
-        if [ -S "$QMP_SOCK" ] && [ -S "$SERIAL_SOCK" ]; then
-            return 0
-        fi
         if ! kill -0 "$QEMU_PID" 2>/dev/null; then
             fail "QEMU exited unexpectedly during startup"
+        fi
+        if [ -S "$QMP_SOCK" ] && [ -S "$SERIAL_SOCK" ]; then
+            if qmp_cmd '{"execute":"query-status"}' >/dev/null 2>&1; then
+                return 0
+            fi
         fi
         sleep 0.1
         _tries=$((_tries - 1))
@@ -205,7 +211,15 @@ sock_path, log_path, timeout = sys.argv[1], sys.argv[2], float(sys.argv[3])
 deadline = time.monotonic() + timeout
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(1.0)
-s.connect(sock_path)
+while True:
+    try:
+        s.connect(sock_path)
+        break
+    except (ConnectionRefusedError, FileNotFoundError):
+        if time.monotonic() >= deadline:
+            s.close()
+            sys.exit(1)
+        time.sleep(0.1)
 buf = b""
 logged_in = False
 with open(log_path, "ab") as logf:

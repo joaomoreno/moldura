@@ -22,9 +22,23 @@ cmd_hash() {
         exit 1
     fi
 
+    local defconfig
+    case "$board" in
+        rpi4)
+            defconfig="$REPO_ROOT/buildroot/configs/moldura_rpi4_defconfig"
+            ;;
+        qemu)
+            defconfig="$REPO_ROOT/buildroot/configs/moldura_qemu_aarch64_defconfig"
+            ;;
+        *)
+            echo "error: unknown board '$board' (expected 'rpi4' or 'qemu')" >&2
+            exit 1
+            ;;
+    esac
+
     local files=(
         "$REPO_ROOT/scripts/buildroot.version"
-        "$REPO_ROOT/buildroot/configs/moldura_${board}_defconfig"
+        "$defconfig"
         "$REPO_ROOT/buildroot/board/moldura-rpi4/busybox-moldura.config"
         "$REPO_ROOT/buildroot/board/moldura-rpi4/users.txt"
     )
@@ -36,10 +50,12 @@ cmd_hash() {
 
     {
         for f in "${files[@]}"; do
-            if [ -f "$f" ]; then
-                printf '== %s ==\n' "${f#"$REPO_ROOT"/}"
-                cat "$f"
+            if [ ! -f "$f" ]; then
+                echo "error: missing hash input file: $f" >&2
+                exit 1
             fi
+            printf '== %s ==\n' "${f#"$REPO_ROOT"/}"
+            cat "$f"
         done
     } | sha256sum | awk '{print substr($1, 1, 16)}'
 }
@@ -62,6 +78,18 @@ cmd_pull() {
     cid="$(docker create "$image_ref" /unused)"
     trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' RETURN
     docker cp "${cid}:/br-base/." "$out_dir/"
+
+    # Refresh all cached package stamp mtimes to a single uniform current
+    # timestamp so kconfig packages (busybox, linux) do not appear older than
+    # freshly checked-out config fragments and try to run `make oldconfig`
+    # inside stripped build directories.
+    if [ -d "$out_dir/build" ]; then
+        local ts_ref
+        ts_ref="$(mktemp)"
+        find "$out_dir/build" -maxdepth 2 -name '.stamp_*' -exec touch -r "$ts_ref" {} +
+        rm -f "$ts_ref"
+    fi
+
     echo "==> Extracted Buildroot base cache into $out_dir"
 }
 
@@ -115,6 +143,12 @@ cmd_push() {
                 cp -a "$stamp" "$stage_dir/br-base/build/$pkg_name/"
             fi
         done
+        # Preserve merged kconfig .config (e.g. linux-custom/.config) so
+        # post-image.sh can still verify required kernel symbols on
+        # incremental builds.
+        if [ -f "$pkg_dir/.config" ]; then
+            cp -a "$pkg_dir/.config" "$stage_dir/br-base/build/$pkg_name/"
+        fi
     done
 
     cat > "$stage_dir/Dockerfile" <<'EOF'
