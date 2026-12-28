@@ -29,6 +29,16 @@ fi
 "${BR2_EXTERNAL_MOLDURA_PATH}/../scripts/check-kernel-config.sh" \
 	"${BOARD_DIR}/kernel-required.config" "${KERNEL_CONFIG}"
 
+# Fail loudly if depmod produced an empty modules.dep (e.g. compressed .ko.xz
+# modules built against a kmod/depmod without XZ support).
+if [ -d "${TARGET_DIR}/lib/modules" ]; then
+	MODULES_DEP="$(find "${TARGET_DIR}/lib/modules" -maxdepth 2 -name modules.dep | head -n 1)"
+	if [ -z "${MODULES_DEP}" ] || [ ! -s "${MODULES_DEP}" ]; then
+		echo "error: ${MODULES_DEP:-modules.dep} is missing or empty; check CONFIG_MODULE_COMPRESS vs kmod" >&2
+		exit 1
+	fi
+fi
+
 EMPTY_ROOT="$(mktemp -d)"
 rm -rf "${GENIMAGE_TMP}"
 trap 'rm -rf "${GENIMAGE_TMP}" "${EMPTY_ROOT}"' EXIT
