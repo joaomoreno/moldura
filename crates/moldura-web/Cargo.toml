@@ -15,6 +15,7 @@ chrono-tz.workspace = true
 ed25519-dalek.workspace = true
 fast_image_resize.workspace = true
 futures-core.workspace = true
+heifer.workspace = true
 hmac.workspace = true
 image.workspace = true
 jpeg-decoder.workspace = true
@@ -40,4 +41,5 @@ webpki-roots.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+heifer = { version = "1.11", default-features = false, features = ["heic", "encoder"] }
 tempfile.workspace = true

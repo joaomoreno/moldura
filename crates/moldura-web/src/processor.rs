@@ -38,9 +38,6 @@ pub enum ProcessError {
     #[error("unsupported format: {0}")]
     UnsupportedFormat(String),
 
-    #[error("HEIC/HEIF photos aren't supported. On iPhone, upload through Safari (which converts automatically) or set Settings -> Camera -> Formats -> Most Compatible.")]
-    Heic,
-
     #[error("image too large ({megapixels:.1} MP, max 50 MP)")]
     ImageTooLarge { megapixels: f32 },
 
@@ -64,6 +61,7 @@ enum InputFormat {
     Jpeg,
     Png,
     WebP,
+    Heic,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -93,7 +91,7 @@ pub fn process_upload(
     }
 
     let format = detect_format_from_file(source)?;
-    let exif_meta = extract_exif(source, hints.timezone);
+    let exif_meta = extract_exif(source, format, hints.timezone);
     let taken_at = resolve_taken_at(exif_meta.taken_at, hints);
 
     let decoded = decode_image(source, format, exif_meta.orientation, target)?;
@@ -144,13 +142,14 @@ fn detect_format(header: &[u8]) -> Result<InputFormat, ProcessError> {
     // ISO Base Media File Format (`ftyp` box at offset 4)
     if header.len() >= 12 && &header[4..8] == b"ftyp" {
         let major = &header[8..12];
-        if is_heic_brand(major) {
-            return Err(ProcessError::Heic);
-        }
         if major == b"avif" || major == b"avis" {
             return Err(ProcessError::UnsupportedFormat(
-                "AVIF is not supported; only JPEG, PNG, and WebP photos are accepted".to_owned(),
+                "AVIF is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted"
+                    .to_owned(),
             ));
+        }
+        if is_hevc_heic_brand(major) {
+            return Ok(InputFormat::Heic);
         }
         // Check compatible brands (starting at offset 16, 4 bytes each)
         let box_end = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
@@ -159,75 +158,92 @@ fn detect_format(header: &[u8]) -> Result<InputFormat, ProcessError> {
         } else {
             box_end.min(header.len())
         };
+        let mut has_hevc_compat = false;
+        let mut has_heic_compat = false;
+        let mut has_avif_compat = false;
         if scan_end >= 20 {
             for chunk in header[16..scan_end].chunks_exact(4) {
-                if is_heic_brand(chunk) {
-                    return Err(ProcessError::Heic);
+                if is_hevc_heic_brand(chunk) {
+                    has_hevc_compat = true;
+                    has_heic_compat = true;
+                } else if is_heic_brand(chunk) {
+                    has_heic_compat = true;
+                }
+                if chunk == b"avif" || chunk == b"avis" {
+                    has_avif_compat = true;
                 }
             }
         }
+        if major == b"mif1" || major == b"msf1" {
+            if has_avif_compat && !has_hevc_compat {
+                return Err(ProcessError::UnsupportedFormat(
+                    "AVIF is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted"
+                        .to_owned(),
+                ));
+            }
+            return Ok(InputFormat::Heic);
+        }
+        if has_heic_compat && !has_avif_compat {
+            return Ok(InputFormat::Heic);
+        }
         return Err(ProcessError::UnsupportedFormat(
-            "video (MP4/MOV) is not supported; only JPEG, PNG, and WebP photos are accepted"
+            "video (MP4/MOV) is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted"
                 .to_owned(),
         ));
     }
 
     if header.len() >= 4 && header[..4] == [0x1A, 0x45, 0xDF, 0xA3] {
         return Err(ProcessError::UnsupportedFormat(
-            "video (WebM/MKV) is not supported; only JPEG, PNG, and WebP photos are accepted"
+            "video (WebM/MKV) is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted"
                 .to_owned(),
         ));
     }
     if header.len() >= 12 && &header[..4] == b"RIFF" && &header[8..12] == b"AVI " {
         return Err(ProcessError::UnsupportedFormat(
-            "video (AVI) is not supported; only JPEG, PNG, and WebP photos are accepted".to_owned(),
+            "video (AVI) is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted"
+                .to_owned(),
         ));
     }
     if header.len() >= 6 && (&header[..6] == b"GIF87a" || &header[..6] == b"GIF89a") {
         return Err(ProcessError::UnsupportedFormat(
-            "GIF is not supported; only JPEG, PNG, and WebP photos are accepted".to_owned(),
+            "GIF is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted".to_owned(),
         ));
     }
     if header.len() >= 5 && &header[..5] == b"%PDF-" {
         return Err(ProcessError::UnsupportedFormat(
-            "PDF is not supported; only JPEG, PNG, and WebP photos are accepted".to_owned(),
+            "PDF is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted".to_owned(),
         ));
     }
     if is_svg_header(header) {
         return Err(ProcessError::UnsupportedFormat(
-            "SVG is not supported; only JPEG, PNG, and WebP photos are accepted".to_owned(),
+            "SVG is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted".to_owned(),
         ));
     }
     if header.len() >= 2 && &header[..2] == b"BM" {
         return Err(ProcessError::UnsupportedFormat(
-            "BMP is not supported; only JPEG, PNG, and WebP photos are accepted".to_owned(),
+            "BMP is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted".to_owned(),
         ));
     }
     if header.len() >= 4 && (&header[..4] == b"II*\0" || &header[..4] == b"MM\0*") {
         return Err(ProcessError::UnsupportedFormat(
-            "TIFF is not supported; only JPEG, PNG, and WebP photos are accepted".to_owned(),
+            "TIFF is not supported; only JPEG, PNG, WebP, and HEIC photos are accepted".to_owned(),
         ));
     }
 
     Err(ProcessError::UnsupportedFormat(
-        "unrecognized file format; only JPEG, PNG, and WebP photos are accepted".to_owned(),
+        "unrecognized file format; only JPEG, PNG, WebP, and HEIC photos are accepted".to_owned(),
     ))
 }
 
-fn is_heic_brand(brand: &[u8]) -> bool {
+fn is_hevc_heic_brand(brand: &[u8]) -> bool {
     matches!(
         brand,
-        b"heic"
-            | b"heix"
-            | b"hevc"
-            | b"hevx"
-            | b"heim"
-            | b"heis"
-            | b"hevm"
-            | b"hevs"
-            | b"mif1"
-            | b"msf1"
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs"
     )
+}
+
+fn is_heic_brand(brand: &[u8]) -> bool {
+    is_hevc_heic_brand(brand) || matches!(brand, b"mif1" | b"msf1")
 }
 
 fn is_svg_header(header: &[u8]) -> bool {
@@ -250,7 +266,7 @@ fn prefix_looks_like_svg(text: &str) -> bool {
     lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"))
 }
 
-fn extract_exif(source: &Path, timezone: Tz) -> ExifMetadata {
+fn extract_exif(source: &Path, format: InputFormat, timezone: Tz) -> ExifMetadata {
     let Ok(file) = File::open(source) else {
         return ExifMetadata {
             orientation: 1,
@@ -258,6 +274,21 @@ fn extract_exif(source: &Path, timezone: Tz) -> ExifMetadata {
         };
     };
     let mut reader = BufReader::new(file);
+
+    if format == InputFormat::Heic {
+        // HEIF/HEIC container transforms (`irot`, `imir`, `clap`) are applied by the decoder,
+        // so EXIF Orientation must not be applied a second time.
+        let taken_at = heifer::read_metadata_reader(&mut reader)
+            .ok()
+            .and_then(|meta| meta.exif)
+            .and_then(|raw| exif::Reader::new().read_raw(raw).ok())
+            .and_then(|exif_data| extract_taken_at(&exif_data, timezone));
+        return ExifMetadata {
+            orientation: 1,
+            taken_at,
+        };
+    }
+
     let Ok(exif_data) = exif::Reader::new().read_from_container(&mut reader) else {
         return ExifMetadata {
             orientation: 1,
@@ -272,27 +303,30 @@ fn extract_exif(source: &Path, timezone: Tz) -> ExifMetadata {
         .map(|v| v as u16)
         .unwrap_or(1);
 
+    let taken_at = extract_taken_at(&exif_data, timezone);
+
+    ExifMetadata {
+        orientation,
+        taken_at,
+    }
+}
+
+fn extract_taken_at(exif_data: &exif::Exif, timezone: Tz) -> Option<DateTime<Utc>> {
     let tag_pairs = [
         (exif::Tag::DateTimeOriginal, exif::Tag::OffsetTimeOriginal),
         (exif::Tag::DateTimeDigitized, exif::Tag::OffsetTimeDigitized),
         (exif::Tag::DateTime, exif::Tag::OffsetTime),
     ];
 
-    let mut taken_at = None;
     for (dt_tag, offset_tag) in tag_pairs {
-        if let Some(dt_str) = get_exif_ascii(&exif_data, dt_tag) {
-            let offset_str = get_exif_ascii(&exif_data, offset_tag);
+        if let Some(dt_str) = get_exif_ascii(exif_data, dt_tag) {
+            let offset_str = get_exif_ascii(exif_data, offset_tag);
             if let Some(parsed) = parse_exif_datetime(&dt_str, offset_str.as_deref(), timezone) {
-                taken_at = Some(parsed);
-                break;
+                return Some(parsed);
             }
         }
     }
-
-    ExifMetadata {
-        orientation,
-        taken_at,
-    }
+    None
 }
 
 fn get_exif_ascii(exif_data: &exif::Exif, tag: exif::Tag) -> Option<String> {
@@ -416,6 +450,62 @@ fn decode_image(
         InputFormat::Jpeg => decode_jpeg(source, orientation, target),
         InputFormat::Png => decode_png_or_webp(source, ImageFormat::Png),
         InputFormat::WebP => decode_png_or_webp(source, ImageFormat::WebP),
+        InputFormat::Heic => decode_heic(source),
+    }
+}
+
+fn decode_heic(source: &Path) -> Result<RgbImage, ProcessError> {
+    let file = File::open(source)
+        .map_err(|e| ProcessError::DecodeFailed(format!("cannot open HEIC: {e}")))?;
+    let mut reader = BufReader::new(file);
+
+    let info = heifer::read_info_reader(&mut reader).map_err(|e| match e {
+        heifer::ReadError::Heif(heifer::Error::Unsupported(msg)) => {
+            ProcessError::UnsupportedFormat(msg)
+        }
+        other => ProcessError::DecodeFailed(format!("invalid HEIC header: {other}")),
+    })?;
+
+    if !info.has_primary_image {
+        return Err(ProcessError::UnsupportedFormat(
+            "HEIC image sequences without a still primary image are not supported".to_owned(),
+        ));
+    }
+    check_dimensions(info.width, info.height)?;
+
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|e| ProcessError::DecodeFailed(format!("seek failed: {e}")))?;
+
+    let options = heifer::Options::new()
+        .with_max_pixels(MAX_PIXELS)
+        .with_max_threads(2)
+        .with_fallback_to_coded_color(true);
+
+    let decoded = heifer::decode_reader_srgb_rgba8(&mut reader, &options).map_err(|e| match e {
+        heifer::ReadError::Heif(heifer::Error::LimitExceeded(_)) => ProcessError::ImageTooLarge {
+            megapixels: ((info.width as u64) * (info.height as u64)) as f32 / 1_000_000.0,
+        },
+        heifer::ReadError::Heif(heifer::Error::Unsupported(msg)) => {
+            ProcessError::UnsupportedFormat(msg)
+        }
+        other => ProcessError::DecodeFailed(format!("HEIC decode failed: {other}")),
+    })?;
+
+    check_dimensions(decoded.width, decoded.height)?;
+
+    if decoded.has_alpha {
+        let rgba =
+            RgbaImage::from_raw(decoded.width, decoded.height, decoded.data).ok_or_else(|| {
+                ProcessError::DecodeFailed("HEIC RGBA buffer size mismatch".to_owned())
+            })?;
+        Ok(flatten_alpha_over_black(&rgba))
+    } else {
+        let width = decoded.width;
+        let height = decoded.height;
+        let rgb = decoded.into_rgb8();
+        RgbImage::from_raw(width, height, rgb)
+            .ok_or_else(|| ProcessError::DecodeFailed("HEIC RGB buffer size mismatch".to_owned()))
     }
 }
 
@@ -884,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_heic_and_unsupported_formats_by_magic_bytes() {
+    fn detects_heic_and_rejects_unsupported_formats_by_magic_bytes() {
         let heic_cases: &[&[u8]] = &[
             b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
             b"\x00\x00\x00\x18ftypheix\x00\x00\x00\x00mif1heix",
@@ -893,18 +983,15 @@ mod tests {
             b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomheic",
         ];
         for bytes in heic_cases {
-            let err = detect_format(bytes).unwrap_err();
-            assert!(
-                matches!(err, ProcessError::Heic),
-                "expected Heic, got {err}"
-            );
-            assert!(err.to_string().contains("HEIC/HEIF"));
+            let fmt = detect_format(bytes).expect("expected HEIC format");
+            assert_eq!(fmt, InputFormat::Heic);
         }
 
         let unsupported_cases: &[&[u8]] = &[
             b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41",
             b"\x00\x00\x00\x18ftypqt  \x00\x00\x00\x00qt  ",
             b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00avifmif1",
+            b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1avif",
             b"\x1A\x45\xDF\xA3\x93\x42\x82\x88webm",
             b"RIFF\x24\x00\x00\x00AVI LIST",
             b"GIF89a\x01\x00\x01\x00",
@@ -922,6 +1009,164 @@ mod tests {
                 "expected UnsupportedFormat, got {err}"
             );
         }
+    }
+
+    #[test]
+    fn processes_heic_with_exif_datetime_and_irot_and_strips_metadata() {
+        let dir = tempdir().unwrap();
+
+        // Build a 64x32 HEIC with EXIF DateTimeOriginal + OffsetTimeOriginal (+02:00)
+        // and EXIF Orientation=6 (which must NOT be double-applied on top of HEIF irot).
+        let img = heifer::Image::filled(64, 32, 8, [220, 40, 40, 255]);
+        let app1 = build_exif_app1(
+            Some(6),
+            Some("2025:03:20 16:45:00"),
+            Some("+02:00"),
+            None,
+            None,
+        );
+        // Strip the 6-byte JPEG "Exif\0\0" header to get raw TIFF bytes for HEIF.
+        let tiff_exif = app1[6..].to_vec();
+        let meta = heifer::Metadata::new().with_exif(tiff_exif);
+        let opts = heifer::EncodeOptions::new()
+            .with_quality(90)
+            .with_speed(heifer::EncodeSpeed::Fastest);
+        let heic = heifer::encode_with_metadata(&img, &meta, &opts).unwrap();
+
+        // Apply HEIF container irot=1 (90° CCW) -> displayed dimensions become 32x64.
+        let mut patch = heifer::MetadataPatch::new();
+        patch.rotation = heifer::TransformAction::Set(1);
+        let rotated_heic = heifer::remux_metadata(&heic, &patch).unwrap();
+
+        let path = write_temp_file(dir.path(), "photo.heic", &rotated_heic);
+        let res = process_upload(
+            &path,
+            PhotoId::from_content(&rotated_heic),
+            DisplayInfo {
+                width: 1920,
+                height: 1080,
+                rotation_deg: 0,
+            },
+            default_hints(),
+        )
+        .unwrap();
+
+        assert_eq!((res.width, res.height), (32, 64));
+        assert_eq!(
+            res.taken_at,
+            Utc.with_ymd_and_hms(2025, 3, 20, 14, 45, 0).unwrap()
+        );
+
+        let decoded = image::load_from_memory_with_format(&res.photo_jpeg, ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        let px = decoded.get_pixel(16, 32);
+        assert!(px[0] > 180 && px[1] < 80 && px[2] < 80, "px={px:?}");
+
+        // Output JPEGs must be baseline with EXIF and ICC stripped.
+        for jpeg in [&res.photo_jpeg, &res.thumb_jpeg] {
+            let markers = collect_jpeg_markers(jpeg);
+            assert!(markers.contains(&0xC0), "missing SOF0 baseline marker");
+            assert!(!markers.contains(&0xE1), "unexpected APP1 EXIF marker");
+            assert!(!markers.contains(&0xE2), "unexpected APP2 ICC marker");
+        }
+    }
+
+    #[test]
+    fn processes_heic_alpha_and_display_p3_and_rejects_corrupt_heic() {
+        let dir = tempdir().unwrap();
+
+        // 1. Semi-transparent HEIC -> flattened onto black.
+        let mut rgba = Vec::with_capacity(64 * 32 * 4);
+        for _y in 0..32 {
+            for x in 0..64 {
+                if x < 32 {
+                    rgba.extend_from_slice(&[255, 255, 255, 0]);
+                } else {
+                    rgba.extend_from_slice(&[20, 220, 20, 255]);
+                }
+            }
+        }
+        let opts = heifer::EncodeOptions::new()
+            .with_quality(95)
+            .with_speed(heifer::EncodeSpeed::Fastest);
+        let alpha_heic = heifer::encode_rgba8(64, 32, &rgba, &opts).unwrap();
+        let p_alpha = write_temp_file(dir.path(), "alpha.heic", &alpha_heic);
+        let res_alpha = process_upload(
+            &p_alpha,
+            PhotoId::from_content(&alpha_heic),
+            DisplayInfo::default(),
+            default_hints(),
+        )
+        .unwrap();
+        let out = image::load_from_memory_with_format(&res_alpha.photo_jpeg, ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        let left = out.get_pixel(16, 16);
+        let right = out.get_pixel(48, 16);
+        assert!(
+            left[0] < 15 && left[1] < 15 && left[2] < 15,
+            "left={left:?}"
+        );
+        assert!(right[1] > 180 && right[0] < 60, "right={right:?}");
+
+        // 2. Display P3 ICC profile in HEIC -> converted to sRGB & ICC stripped.
+        let p3_profile = ColorProfile::new_display_p3();
+        let p3_icc = p3_profile.encode().expect("moxcms encodes Display P3 ICC");
+        let p3_img = heifer::Image::filled(32, 32, 8, [200, 100, 50, 255]);
+        let p3_meta = heifer::Metadata::new().with_icc_profile(p3_icc);
+        let p3_heic = heifer::encode_with_metadata(&p3_img, &p3_meta, &opts).unwrap();
+        let p_p3 = write_temp_file(dir.path(), "p3.heic", &p3_heic);
+        let res_p3 = process_upload(
+            &p_p3,
+            PhotoId::from_content(&p3_heic),
+            DisplayInfo::default(),
+            default_hints(),
+        )
+        .unwrap();
+        let srgb_profile = ColorProfile::new_srgb();
+        let transform = p3_profile
+            .create_transform_8bit(
+                Layout::Rgb,
+                &srgb_profile,
+                Layout::Rgb,
+                TransformOptions::default(),
+            )
+            .unwrap();
+        let mut expected = [0u8; 3];
+        transform.transform(&[200, 100, 50], &mut expected).unwrap();
+        let decoded_p3 = image::load_from_memory_with_format(&res_p3.photo_jpeg, ImageFormat::Jpeg)
+            .unwrap()
+            .to_rgb8();
+        let px = decoded_p3.get_pixel(16, 16);
+        for c in 0..3 {
+            let diff = (px[c] as i16 - expected[c] as i16).abs();
+            assert!(
+                diff <= 10,
+                "channel {c}: got {}, expected {}",
+                px[c],
+                expected[c]
+            );
+        }
+        assert!(!collect_jpeg_markers(&res_p3.photo_jpeg).contains(&0xE2));
+
+        // 3. Corrupt/truncated HEIC header -> DecodeFailed.
+        let corrupt = write_temp_file(
+            dir.path(),
+            "corrupt.heic",
+            b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
+        );
+        let err = process_upload(
+            &corrupt,
+            PhotoId::from_content(b"corrupt"),
+            DisplayInfo::default(),
+            default_hints(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ProcessError::DecodeFailed(_)),
+            "expected DecodeFailed, got {err}"
+        );
     }
 
     #[test]

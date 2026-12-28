@@ -287,9 +287,20 @@ async fn e2e_upload_watch_serve_config_status_and_delete() {
     app2_icc.extend_from_slice(&p3_icc);
     let p3_jpeg = inject_jpeg_segment(&base_p3, 0xE2, &app2_icc);
 
-    // - Fake MP4 & Fake HEIC -> rejected in errors[]
+    // - Valid HEIC (1600x1200) -> decoded & shrunk to 640x480
+    let heic_rgb = vec![90u8; 1600 * 1200 * 3];
+    let valid_heic = heifer::encode_rgb8(
+        1600,
+        1200,
+        &heic_rgb,
+        &heifer::EncodeOptions::new()
+            .with_quality(85)
+            .with_speed(heifer::EncodeSpeed::Fastest),
+    )
+    .expect("encode heic");
+
+    // - Fake MP4 -> rejected in errors[]
     let fake_mp4 = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom";
-    let fake_heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic";
 
     let now_str = Utc::now().to_rfc3339();
     let batch_resp = upload_multipart(
@@ -302,16 +313,16 @@ async fn e2e_upload_watch_serve_config_status_and_delete() {
             ("files[]", Some("small.png"), &small_png),
             ("files[]", Some("alpha.png"), &alpha_png),
             ("files[]", Some("p3.jpg"), &p3_jpeg),
+            ("files[]", Some("iphone.heic"), &valid_heic),
             ("files[]", Some("clip.mp4"), fake_mp4),
-            ("files[]", Some("img.heic"), fake_heic),
         ],
     )
     .await;
 
     let uploaded = batch_resp["uploaded"].as_array().expect("uploaded array");
     let errors = batch_resp["errors"].as_array().expect("errors array");
-    assert_eq!(uploaded.len(), 5, "expected 5 valid photos uploaded");
-    assert_eq!(errors.len(), 2, "expected MP4 and HEIC rejected");
+    assert_eq!(uploaded.len(), 6, "expected 6 valid photos uploaded");
+    assert_eq!(errors.len(), 1, "expected MP4 rejected");
     for entry in uploaded {
         assert_eq!(entry["duplicate"], false);
     }
@@ -331,6 +342,9 @@ async fn e2e_upload_watch_serve_config_status_and_delete() {
 
     let alpha_id = uploaded[3]["id"].as_str().unwrap().to_owned();
     let p3_id = uploaded[4]["id"].as_str().unwrap().to_owned();
+    let heic_id = uploaded[5]["id"].as_str().unwrap().to_owned();
+    assert_eq!(uploaded[5]["width"], 640);
+    assert_eq!(uploaded[5]["height"], 480);
 
     // Verify StorageWatcher observed PhotosChanged and update AppState.
     assert!(
@@ -345,7 +359,7 @@ async fn e2e_upload_watch_serve_config_status_and_delete() {
         .storage
         .list_photos(SortOrder::NewestFirst)
         .expect("list photos");
-    assert_eq!(current_photos.len(), 5);
+    assert_eq!(current_photos.len(), 6);
     app_state.set_photos(current_photos);
     assert!(matches!(
         app_state.render_view(),
@@ -466,7 +480,22 @@ async fn e2e_upload_watch_serve_config_status_and_delete() {
         );
     }
 
-    // 3. Re-upload the same landscape JPEG -> duplicate: true, count stays 5.
+    // HEIC photo: decoded & served as 640x480 baseline JPEG.
+    let heic_bytes = srv
+        .client
+        .get(srv.url(&format!("/photos/{heic_id}")))
+        .header(HOST, "localhost")
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let heic_img = image::load_from_memory(&heic_bytes).unwrap();
+    assert_eq!(heic_img.width(), 640);
+    assert_eq!(heic_img.height(), 480);
+
+    // 3. Re-upload the same landscape JPEG -> duplicate: true, count stays 6.
     let dup_resp = upload_multipart(
         &srv.client,
         &srv.url("/api/photos"),
@@ -489,7 +518,7 @@ async fn e2e_upload_watch_serve_config_status_and_delete() {
         .json()
         .await
         .unwrap();
-    assert_eq!(list_resp.len(), 5);
+    assert_eq!(list_resp.len(), 6);
 
     // 5. PUT /api/config -> StorageWatcher observes ConfigChanged -> AppState updates.
     let new_cfg = serde_json::json!({
@@ -535,7 +564,7 @@ async fn e2e_upload_watch_serve_config_status_and_delete() {
     assert_eq!(status_json["display_known"], true);
     assert_eq!(status_json["display"]["width"], 800);
     assert_eq!(status_json["display"]["height"], 480);
-    assert_eq!(status_json["photo_count"], 5);
+    assert_eq!(status_json["photo_count"], 6);
     assert_eq!(status_json["hostname"], "moldura-test");
 
     // 7. DELETE /api/photos/:id -> 204, watcher observes PhotosChanged, GET returns 404.
@@ -557,7 +586,7 @@ async fn e2e_upload_watch_serve_config_status_and_delete() {
         "StorageWatcher should report PhotosChanged after delete"
     );
     let after_del = srv.storage.list_photos(SortOrder::NewestFirst).unwrap();
-    assert_eq!(after_del.len(), 4);
+    assert_eq!(after_del.len(), 5);
     app_state.set_photos(after_del);
 
     let gone_resp = srv

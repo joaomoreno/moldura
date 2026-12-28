@@ -786,7 +786,17 @@ mod tests {
         let jpeg = make_image_bytes(ImageFormat::Jpeg, 200, 40, 40);
         let png = make_image_bytes(ImageFormat::Png, 40, 200, 40);
         let webp = make_image_bytes(ImageFormat::WebP, 40, 40, 200);
-        let fake_heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heic";
+        let heic_rgb = vec![180u8; 64 * 48 * 3];
+        let heic = heifer::encode_rgb8(
+            64,
+            48,
+            &heic_rgb,
+            &heifer::EncodeOptions::new()
+                .with_quality(85)
+                .with_speed(heifer::EncodeSpeed::Fastest),
+        )
+        .unwrap();
+        let corrupt_heic = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heic";
         let fake_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isom";
 
         let boundary = "MOLDURATESTBOUNDARY";
@@ -796,11 +806,13 @@ mod tests {
                 ("files[]", Some("one.jpg"), &jpeg),
                 ("files[]", Some("two.png"), &png),
                 ("files[]", Some("three.webp"), &webp),
-                ("files[]", Some("iphone.heic"), fake_heic),
+                ("files[]", Some("four.heic"), &heic),
+                ("files[]", Some("corrupt.heic"), corrupt_heic),
                 ("files[]", Some("video.mp4"), fake_mp4),
                 ("last_modified[]", None, b"1700000001000"),
                 ("last_modified[]", None, b"1700000002000"),
                 ("last_modified[]", None, b"1700000003000"),
+                ("last_modified[]", None, b"1700000004000"),
                 ("client_now", None, b"2024-05-01T12:00:00Z"),
             ],
         );
@@ -822,7 +834,7 @@ mod tests {
 
         let uploaded = json["uploaded"].as_array().unwrap();
         let errors = json["errors"].as_array().unwrap();
-        assert_eq!(uploaded.len(), 3);
+        assert_eq!(uploaded.len(), 4);
         assert_eq!(errors.len(), 2);
         assert!(uploaded.iter().all(|e| e["duplicate"] == false));
         assert!(errors[0]["reason"].as_str().unwrap().contains("HEIC"));
@@ -922,7 +934,7 @@ mod tests {
         assert_eq!(list_desc.status(), StatusCode::OK);
         let desc_arr = read_json(list_desc).await;
         let desc_items = desc_arr.as_array().unwrap();
-        assert_eq!(desc_items.len(), 3);
+        assert_eq!(desc_items.len(), 4);
 
         let list_asc = app
             .router()
@@ -938,7 +950,7 @@ mod tests {
         assert_eq!(list_asc.status(), StatusCode::OK);
         let asc_arr = read_json(list_asc).await;
         let asc_items = asc_arr.as_array().unwrap();
-        assert_eq!(asc_items[0]["id"], desc_items[2]["id"]);
+        assert_eq!(asc_items[0]["id"], desc_items[3]["id"]);
 
         // Invalid order returns 400.
         let bad_order = app

@@ -126,8 +126,17 @@ function createFixtures(dir) {
   const mp4Path = path.join(dir, "clip.mp4");
   fs.writeFileSync(mp4Path, Buffer.from("\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isom", "latin1"));
 
+  // Minimal valid 64x64 HEIC fixture (HEVC intra-coded solid blue-green tile, 384 bytes).
   const heicPath = path.join(dir, "iphone.heic");
-  fs.writeFileSync(heicPath, Buffer.from("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heic", "latin1"));
+  fs.writeFileSync(
+    heicPath,
+    Buffer.from(
+      "AAAAGGZ0eXBoZWljAAAAAG1pZjFoZWljAAABRm1ldGEAAAAAAAAAIWhkbHIAAAAAAAAAAHBpY3QAAAAAAAAAAAAAAAAAAAAADnBpdG0AAAAAAAEAAAAeaWxvYwAAAABEAAABAAEAAAABAAABZgAAABoAAAAjaWluZgAAAAAAAQAAABVpbmZlAgAAAAABAABodmMxAAAAAMppcHJwAAAAq2lwY28AAABsaHZjQwEBQAAAAJAAAAAAAB7wAPz9+PgAAA8DoAABABdAAQwB//8BYAAAAwCQAAADAAADAB7wJKEAAQAfQgEBAWAAAAMAkAAAAwAAAwAeoCCBBZfuTCZuAhoMAaIAAQAIRAHBY02wQkAAAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAATY29scm5jbHgAAQANAAaAAAAAF2lwbWEAAAAAAAAAAQABBIECAwQAAAAibWRhdAAAABYmAa6JkN32/wz+R3p6/4pxf6Bmnf+A",
+      "base64"
+    )
+  );
+  const t4 = new Date("2025-01-04T10:00:00Z");
+  fs.utimesSync(heicPath, t4, t4);
 
   return { pngPath, jpgPath: actualJpg, secondPngPath, mp4Path, heicPath };
 }
@@ -194,7 +203,7 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
     ).toBe(true);
     await page.screenshot({ path: path.join(WEB_SHOTS_DIR, "mobile-01-empty.png"), fullPage: true });
 
-    // Batch upload: valid PNG, valid JPEG, second valid PNG, invalid MP4, fake HEIC.
+    // Batch upload: valid PNG, valid JPEG, second valid PNG, valid HEIC, invalid MP4.
     await page
       .locator("#file-input")
       .setInputFiles([
@@ -208,20 +217,19 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
     const queueItems = page.locator("#upload-queue .upload-item");
     await expect(queueItems).toHaveCount(5);
 
-    // Wait for all 5 uploads to finish (no item still says "Queued" or "Uploading").
+    // Wait for all 5 uploads to finish (4 uploaded, 1 rejected MP4).
     await expect(page.locator("#upload-queue")).toContainText("Uploaded");
-    await expect(page.locator("#upload-queue")).toContainText("HEIC/HEIF");
     await expect(page.locator("#upload-queue")).toContainText("not supported");
 
-    // 3 valid photos should now be in the gallery grid.
+    // 4 valid photos (including HEIC) should now be in the gallery grid.
     const tiles = page.locator("#gallery-grid .photo-tile");
-    await expect(tiles).toHaveCount(3);
-    await expect(page.locator("#gallery-count")).toHaveText("(3)");
+    await expect(tiles).toHaveCount(4);
+    await expect(page.locator("#gallery-count")).toHaveText("(4)");
 
     // Re-upload one valid file and verify duplicate detection.
     await page.locator("#file-input").setInputFiles([fixtures.jpgPath]);
     await expect(page.locator("#upload-queue")).toContainText("Duplicate (already on frame)");
-    await expect(tiles).toHaveCount(3);
+    await expect(tiles).toHaveCount(4);
 
     await page.screenshot({
       path: path.join(WEB_SHOTS_DIR, "mobile-02-upload-gallery.png"),
@@ -253,17 +261,19 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
 
     await page.locator("#lightbox-next").click();
     await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowRight");
     await expect(page.locator("#lightbox-next")).toBeDisabled();
     await page.keyboard.press("ArrowLeft");
     await page.keyboard.press("Escape");
     await expect(page.locator("#lightbox")).toBeHidden();
 
-    // Multi-select & batch delete 2 photos, leaving 1 photo for desktop test.
+    // Multi-select & batch delete 3 photos, leaving 1 photo for desktop test.
     await page.locator("#gallery-select-btn").click();
     await expect(page.locator("#gallery-batch-bar")).toBeVisible();
     await tiles.nth(0).click();
     await tiles.nth(1).click();
-    await expect(page.locator("#gallery-selected-count")).toHaveText("2 selected");
+    await tiles.nth(2).click();
+    await expect(page.locator("#gallery-selected-count")).toHaveText("3 selected");
     await page.locator("#gallery-delete-selected-btn").click();
     await expect(tiles).toHaveCount(1);
     await expect(page.locator("#gallery-count")).toHaveText("(1)");

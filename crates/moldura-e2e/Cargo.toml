@@ -16,6 +16,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 axum.workspace = true
+heifer = { version = "1.11", default-features = false, features = ["heic", "encoder"] }
 tempfile.workspace = true
 tower.workspace = true
 image.workspace = true
