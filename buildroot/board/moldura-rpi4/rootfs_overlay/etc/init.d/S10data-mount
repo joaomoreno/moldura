@@ -9,6 +9,7 @@ CLOCK_LIB="${MOLDURA_CLOCK_LIB:-/usr/lib/moldura/clock.sh}"
 CLOCK_SAVE_SECS="${MOLDURA_CLOCK_SAVE_SECS:-86400}"
 case "$CLOCK_SAVE_SECS" in ''|*[!0-9]*|0) CLOCK_SAVE_SECS=86400 ;; esac
 CLOCK_PIDFILE="${RUN_DIR}/clock-saver.pid"
+DATA_MOUNT_OPTS="noatime,nodiratime,lazytime,commit=600,errors=remount-ro"
 
 if [ -r "$DISK_LIB" ]; then
 	# shellcheck source=/dev/null
@@ -212,7 +213,7 @@ start() {
 	e2fsck -p "$DEV" >/dev/null 2>&1
 	rc=$?
 	if [ "$rc" -le 2 ]; then
-		if mount -t ext4 -o noatime,nodiratime,commit=60,errors=remount-ro "$DEV" "$DATA_DIR"; then
+		if mount -t ext4 -o "$DATA_MOUNT_OPTS" "$DEV" "$DATA_DIR"; then
 			status="ok"
 		else
 			log_msg "rw mount failed after e2fsck -p (rc=$rc)"
@@ -223,7 +224,7 @@ start() {
 		e2fsck -y "$DEV" >/dev/null 2>&1
 		rc2=$?
 		if [ "$rc2" -le 2 ]; then
-			if mount -t ext4 -o noatime,nodiratime,commit=60,errors=remount-ro "$DEV" "$DATA_DIR"; then
+			if mount -t ext4 -o "$DATA_MOUNT_OPTS" "$DEV" "$DATA_DIR"; then
 				log_msg "WARNING: $DEV repaired by e2fsck -y and mounted rw"
 				status="ok"
 			fi
@@ -244,8 +245,8 @@ start() {
 	# Step 4: opt-in recovery format ONLY if failed AND /boot/FORMAT_DATA exists
 	if [ "$status" = "failed" ] && [ -e "${BOOT_DIR}/FORMAT_DATA" ]; then
 		log_msg "FORMAT_DATA marker found and status=failed; formatting $DEV"
-		if mkfs.ext4 -F -L MOLDURA_DATA "$DEV" >/dev/null 2>&1 && \
-			mount -t ext4 -o noatime,nodiratime,commit=60,errors=remount-ro "$DEV" "$DATA_DIR"; then
+		if mkfs.ext4 -F -b 4096 -i 65536 -O fast_commit -L MOLDURA_DATA "$DEV" >/dev/null 2>&1 && \
+			mount -t ext4 -o "$DATA_MOUNT_OPTS" "$DEV" "$DATA_DIR"; then
 			status="ok"
 			if mountpoint -q "$BOOT_DIR" 2>/dev/null; then
 				if mount -o remount,rw "$BOOT_DIR"; then
