@@ -214,11 +214,10 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
         fixtures.heicPath,
       ]);
 
-    const queueItems = page.locator("#upload-queue .upload-item");
-    await expect(queueItems).toHaveCount(5);
-
     // Wait for all 5 uploads to finish (4 uploaded, 1 rejected MP4).
-    await expect(page.locator("#upload-queue")).toContainText("Uploaded");
+    await expect(page.locator("#upload-progress-title")).toHaveText("Upload complete · 5 files");
+    await expect(page.locator("#upload-summary-text")).toHaveText("4 uploaded · 1 failed");
+    await expect(page.locator("#upload-queue .upload-item")).toHaveCount(1);
     await expect(page.locator("#upload-queue")).toContainText("not supported");
 
     // 4 valid photos (including HEIC) should now be in the gallery grid.
@@ -228,7 +227,9 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
 
     // Re-upload one valid file and verify duplicate detection.
     await page.locator("#file-input").setInputFiles([fixtures.jpgPath]);
-    await expect(page.locator("#upload-queue")).toContainText("Duplicate (already on frame)");
+    await expect(page.locator("#upload-progress-title")).toHaveText("Upload complete · 1 file");
+    await expect(page.locator("#upload-summary-text")).toHaveText("1 duplicate");
+    await expect(page.locator("#upload-queue")).toBeHidden();
     await expect(tiles).toHaveCount(4);
 
     await page.screenshot({
@@ -236,8 +237,9 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
       fullPage: true,
     });
 
-    // Clear upload queue.
+    // Clear upload panel.
     await page.locator("#upload-clear-btn").click();
+    await expect(page.locator("#upload-panel")).toBeHidden();
     await expect(page.locator("#upload-queue")).toBeHidden();
 
     // Sort order toggle (desc -> asc) reverses tile order.

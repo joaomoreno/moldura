@@ -8,7 +8,11 @@ import {
   normalizeSortOrder,
 } from "../../../web/settings.js";
 import { getUpdateUiState } from "../../../web/update.js";
-import { formatUploadSummary, isStorageFullReason } from "../../../web/upload.js";
+import {
+  computeOverallPercent,
+  formatUploadSummary,
+  isStorageFullReason,
+} from "../../../web/upload.js";
 import { normalizeWifiNetworks, reorderSsids, validateWifiInput } from "../../../web/wifi.js";
 
 describe("upload helpers", () => {
@@ -24,6 +28,14 @@ describe("upload helpers", () => {
     assert.equal(formatUploadSummary(3, 0, 0), "3 uploaded");
     assert.equal(formatUploadSummary(1, 2, 1), "1 uploaded · 2 duplicate · 1 failed");
     assert.equal(formatUploadSummary(0, 1, 0), "1 duplicate");
+  });
+
+  it("computes clamped overall upload percentage across batches", () => {
+    assert.equal(computeOverallPercent(0, 0, 50), 0);
+    assert.equal(computeOverallPercent(0, 100, 50), 1);
+    assert.equal(computeOverallPercent(25, 100, 0), 25);
+    assert.equal(computeOverallPercent(99, 100, 50), 100);
+    assert.equal(computeOverallPercent(100, 100, 100), 100);
   });
 });
 

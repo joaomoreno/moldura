@@ -78,10 +78,10 @@ test("upload queue sends last_modified and client_now, shows statuses, and clear
     { name: "clip.mp4", mimeType: "video/mp4", buffer: Buffer.from("mp4") },
   ]);
 
-  await expect(page.locator("#upload-queue .upload-item")).toHaveCount(3);
+  await expect(page.locator("#upload-progress-title")).toHaveText("Upload complete · 3 files");
   await expect(page.locator("#upload-summary-text")).toHaveText("1 uploaded · 1 duplicate · 1 failed");
-  await expect(page.locator("#upload-queue")).toContainText("Uploaded");
-  await expect(page.locator("#upload-queue")).toContainText("Duplicate (already on frame)");
+  await expect(page.locator("#upload-queue .upload-item")).toHaveCount(1);
+  await expect(page.locator("#upload-queue")).toContainText("clip.mp4");
   await expect(page.locator("#upload-queue")).toContainText("unsupported format");
   await expect(page.locator("#gallery-grid .photo-tile")).toHaveCount(1);
 
@@ -92,8 +92,83 @@ test("upload queue sends last_modified and client_now, shows statuses, and clear
   }
 
   await page.locator("#upload-clear-btn").click();
+  await expect(page.locator("#upload-panel")).toBeHidden();
   await expect(page.locator("#upload-queue")).toBeHidden();
   await expect(page.locator("#upload-summary")).toBeHidden();
+
+  const { pageErrors, cspViolations } = await mock.assertClean();
+  expect(pageErrors).toEqual([]);
+  expect(cspViolations).toEqual([]);
+});
+
+test("large batch of 120 photos shows aggregate progress and only lists failures", async ({ page }) => {
+  let uploadCalls = 0;
+
+  const mock = await setupMockApi(page, {
+    onPhotos: async (route, state) => {
+      const req = route.request();
+      if (req.method() === "GET") {
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(state.photos),
+        });
+      }
+      if (req.method() === "POST") {
+        uploadCalls += 1;
+        if (uploadCalls === 50) {
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              uploaded: [{ id: "dup000000001", duplicate: true }],
+              errors: [],
+            }),
+          });
+        }
+        if (uploadCalls === 100) {
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              uploaded: [],
+              errors: [{ filename: "bad-100.mp4", reason: "unsupported format" }],
+            }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            uploaded: [{ id: `id${String(uploadCalls).padStart(10, "0")}`, duplicate: false }],
+            errors: [],
+          }),
+        });
+      }
+      return route.fallback();
+    },
+  });
+
+  await page.goto("/");
+  await expect(page.locator("#app-shell")).toBeVisible();
+
+  const files = Array.from({ length: 120 }, (_, i) => ({
+    name: `photo-${String(i + 1).padStart(3, "0")}.png`,
+    mimeType: "image/png",
+    buffer: SAMPLE_PNG_BYTES,
+  }));
+
+  await page.locator("#file-input").setInputFiles(files);
+
+  await expect(page.locator("#upload-progress-title")).toHaveText("Upload complete · 120 files", {
+    timeout: 15000,
+  });
+  await expect(page.locator("#upload-summary-text")).toHaveText(
+    "118 uploaded · 1 duplicate · 1 failed"
+  );
+  await expect(page.locator("#upload-queue .upload-item")).toHaveCount(1);
+  await expect(page.locator("#upload-queue")).toContainText("photo-100.png");
+  await expect(page.locator("#upload-queue")).toContainText("unsupported format");
 
   const { pageErrors, cspViolations } = await mock.assertClean();
   expect(pageErrors).toEqual([]);

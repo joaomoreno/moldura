@@ -93,9 +93,20 @@
             </label>
           </div>
 
-          <div id="upload-summary" class="upload-summary hidden">
-            <span id="upload-summary-text"></span>
-            <button id="upload-clear-btn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+          <div id="upload-panel" class="upload-panel hidden" aria-live="polite">
+            <div id="upload-summary" class="upload-summary hidden">
+              <div class="upload-summary-meta">
+                <span id="upload-progress-title" class="upload-progress-title"></span>
+                <span id="upload-summary-text" class="upload-summary-text"></span>
+              </div>
+              <button id="upload-clear-btn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+            </div>
+            <div id="upload-progress-wrap" class="progress-wrap">
+              <div class="progress-track">
+                <div id="upload-progress-fill" class="progress-fill"></div>
+              </div>
+              <span id="upload-current-file" class="muted upload-current-file hidden"></span>
+            </div>
           </div>
           <div id="upload-storage-banner" class="banner banner-danger hidden" role="alert">
             Storage is full. Delete some photos before uploading more.

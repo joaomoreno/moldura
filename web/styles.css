@@ -544,32 +544,68 @@ select.is-invalid {
   margin-top: 4px;
 }
 
-.upload-summary {
+.upload-panel {
   margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.upload-summary {
+  display: flex;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   font-size: 0.92rem;
   font-weight: 500;
 }
 
+.upload-summary-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.upload-progress-title {
+  font-weight: 600;
+  font-size: 0.94rem;
+}
+
+.upload-summary-text {
+  font-size: 0.86rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.upload-current-file {
+  font-size: 0.82rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .upload-queue {
   list-style: none;
-  margin: 12px 0 0;
+  margin: 10px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
 }
 
 .upload-item {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  padding: 10px 12px;
+  padding: 8px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
 }
 
 .upload-item-row {
