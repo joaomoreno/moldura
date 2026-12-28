@@ -208,7 +208,11 @@ jobs:
           make -C buildroot-src \
             O="${LEGAL_OUT}" \
             BR2_EXTERNAL="${PWD}/buildroot" \
-            olddefconfig legal-info
+            olddefconfig
+          make -C buildroot-src \
+            O="${LEGAL_OUT}" \
+            BR2_EXTERNAL="${PWD}/buildroot" \
+            legal-info
           if [ -d "${LEGAL_OUT}/legal-info" ]; then
             tar -czf "dist/moldura-${VERSION}-rpi4-legal-info.tar.gz" \
               -C "${LEGAL_OUT}/legal-info" \
