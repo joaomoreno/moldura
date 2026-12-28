@@ -137,6 +137,7 @@ jobs:
         if: steps.check.outputs.run == 'true'
         env:
           MOLDURA_INCREMENTAL: ${{ steps.base-cache.outputs.hit == 'true' && '1' || '0' }}
+          MOLDURA_DEFAULT_UPDATE_URL: https://github.com/${{ github.repository }}/releases/latest/download
         run: ./scripts/build-image.sh "${{ matrix.board }}"
 
       - name: Push pre-built Buildroot base layer
@@ -170,12 +171,17 @@ jobs:
         if: steps.check.outputs.run == 'true' && matrix.board == 'qemu' && hashFiles('scripts/test-qemu.sh') != ''
         run: ./scripts/test-qemu.sh
 
-      - name: Package release & OTA artifacts (rpi4)
+      - name: Package release, OTA & legal-info artifacts (rpi4)
         if: steps.check.outputs.run == 'true' && matrix.board == 'rpi4'
         env:
           MOLDURA_OTA_SIGNING_KEY: ${{ secrets.MOLDURA_OTA_SIGNING_KEY }}
         run: |
           mkdir -p dist
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="0.0.0-nightly"
+          fi
           if [ -f output/rpi4/images/sdcard.img ] && [ ! -f output/rpi4/images/sdcard.img.xz ]; then
             xz -T0 -6 -k output/rpi4/images/sdcard.img
           fi
@@ -188,11 +194,6 @@ jobs:
             chmod 600 "$KEY_FILE"
             trap 'rm -f "$KEY_FILE"' EXIT
             printf '%s\n' "$MOLDURA_OTA_SIGNING_KEY" > "$KEY_FILE"
-            if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-              VERSION="${GITHUB_REF_NAME#v}"
-            else
-              VERSION="0.0.0-nightly"
-            fi
             ./scripts/make-update-bundle.sh \
               --version "$VERSION" \
               --board rpi4 \
@@ -201,6 +202,20 @@ jobs:
               --key "$KEY_FILE" \
               --url-base "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download" \
               --out-dir dist
+          fi
+          make -C buildroot-src \
+            O="${MOLDURA_OUT_DIR}" \
+            BR2_EXTERNAL="${PWD}/buildroot" \
+            legal-info
+          if [ -d "${MOLDURA_OUT_DIR}/legal-info" ]; then
+            tar -czf "dist/moldura-${VERSION}-rpi4-legal-info.tar.gz" \
+              -C "${MOLDURA_OUT_DIR}/legal-info" \
+              README buildroot.config manifest.csv licenses.txt licenses
+            if [ -d "${MOLDURA_OUT_DIR}/legal-info/sources" ]; then
+              tar -cf "dist/moldura-${VERSION}-rpi4-sources.tar" \
+                -C "${MOLDURA_OUT_DIR}/legal-info" \
+                sources
+            fi
           fi
           (cd dist && sha256sum ./* | sed 's| \./| |' > SHA256SUMS)
 

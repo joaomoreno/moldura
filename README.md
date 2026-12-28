@@ -118,18 +118,22 @@ web/                  Embedded mobile-first web frontend
 buildroot/            BR2_EXTERNAL tree (defconfigs, board overlays, init scripts, packages)
 scripts/              Buildroot fetch, image build, local dev, and shell lint scripts
 tests/                Web UI unit, integration, and Playwright visual/E2E tests
-issues/               Architecture contracts and implementation issues
+docs/                 Setup, Wi-Fi, OTA updating, security, and hardware guides
 ```
 
 ---
 
 ## Documentation
 
-- [Architecture & Issue Index](issues/README.md) — shared on-disk, boot config, and REST API contracts
+- [Flashing & Setup](docs/flashing-and-setup.md) — flashing the image, Wi-Fi, and boot configuration
+- [OTA Updates](docs/updating.md) — `tryboot` A/B updates, signing keys, and mirrors
+- [Security](docs/security.md) — PIN authentication, sessions, and LAN protections
 - [Agent & Contributor Guidelines](AGENTS.md) — git workflow, testing pyramid, and CI quality gates
 
 ---
 
 ## License
 
-TODO: Choose and add a project license (e.g. MIT / Apache-2.0 dual license) before the first release.
+Moldura's source code is licensed under the [MIT License](LICENSE).
+
+Pre-built OS images (`sdcard.img.xz` and `.mup` OTA bundles) are built with Buildroot and include third-party open-source components (such as the Linux kernel, BusyBox, and Mesa) under their respective licenses, including GPLv2/GPLv3/LGPL. Each GitHub Release publishes the Buildroot license manifest and notices (`moldura-<version>-rpi4-legal-info.tar.gz`) alongside the corresponding third-party source archive (`moldura-<version>-rpi4-sources.tar`).
