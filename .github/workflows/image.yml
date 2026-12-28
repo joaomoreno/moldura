@@ -203,20 +203,23 @@ jobs:
               --url-base "https://github.com/${GITHUB_REPOSITORY}/releases/latest/download" \
               --out-dir dist
           fi
+          LEGAL_OUT="$(mktemp -d /tmp/moldura-legal-info.XXXXXX)"
+          cp "${MOLDURA_OUT_DIR}/.config" "${LEGAL_OUT}/.config"
           make -C buildroot-src \
-            O="${MOLDURA_OUT_DIR}" \
+            O="${LEGAL_OUT}" \
             BR2_EXTERNAL="${PWD}/buildroot" \
-            legal-info
-          if [ -d "${MOLDURA_OUT_DIR}/legal-info" ]; then
+            olddefconfig legal-info
+          if [ -d "${LEGAL_OUT}/legal-info" ]; then
             tar -czf "dist/moldura-${VERSION}-rpi4-legal-info.tar.gz" \
-              -C "${MOLDURA_OUT_DIR}/legal-info" \
+              -C "${LEGAL_OUT}/legal-info" \
               README buildroot.config manifest.csv licenses.txt licenses
-            if [ -d "${MOLDURA_OUT_DIR}/legal-info/sources" ]; then
+            if [ -d "${LEGAL_OUT}/legal-info/sources" ]; then
               tar -cf "dist/moldura-${VERSION}-rpi4-sources.tar" \
-                -C "${MOLDURA_OUT_DIR}/legal-info" \
+                -C "${LEGAL_OUT}/legal-info" \
                 sources
             fi
           fi
+          rm -rf "${LEGAL_OUT}"
           (cd dist && sha256sum ./* | sed 's| \./| |' > SHA256SUMS)
 
       - name: Upload image artifacts
