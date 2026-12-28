@@ -65,7 +65,7 @@ Use the single-command macOS deploy script to download the latest GitHub Release
 # Download latest release and interactively pick an external USB drive or SD card
 ./scripts/deploy-macos.sh
 
-# Download a specific tag and pre-configure Wi-Fi + hostname
+# Download a specific tag and pre-configure Wi-Fi + hostname (repeat --wifi-ssid/--wifi-psk for multiple networks)
 ./scripts/deploy-macos.sh --tag v0.1.0 --hostname livingroom --wifi-ssid MyWiFi --wifi-psk MyPassword --wifi-country US
 
 # Download directly from the latest successful GitHub Actions build (requires `gh`)
@@ -113,15 +113,21 @@ ROTATION=0
 ### `wifi.conf`
 
 - **Ethernet** works automatically via DHCP with no configuration.
-- For **Wi-Fi**, uncomment and fill in `wifi.conf`:
+- For **Wi-Fi**, uncomment and fill in one or more networks in `wifi.conf` (listed in priority order; leave `PSK` empty or omit it for an open network):
 
 ```ini
+COUNTRY=US
+
 SSID=MyWiFiNetwork
 PSK=MyWiFiPassword
-COUNTRY=US
+
+SSID=BackupOrParentsWiFi
+PSK=SecondWiFiPassword
 ```
 
-If `wifi.conf` is left unconfigured and Ethernet is not connected, Moldura starts a temporary **Wi-Fi setup hotspot** after a short timeout and displays a QR code and instructions on screen so you can configure Wi-Fi from your phone.
+Moldura connects automatically to the highest-priority configured network in range. Additional networks can also be added, reordered, or removed from the **System → Wi-Fi** section of the web UI (stored in `/data/wifi.conf`). Networks listed in `/boot/wifi.conf` are merged ahead of `/data/wifi.conf` and take precedence for matching SSIDs or `COUNTRY`.
+
+If no Wi-Fi networks are configured (or none are in range) and Ethernet is not connected, Moldura starts a temporary **Wi-Fi setup hotspot** after a short timeout and displays a QR code and instructions on screen so you can configure Wi-Fi from your phone.
 
 ---
 

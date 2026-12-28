@@ -34,7 +34,7 @@ Inside `MOLDURA_DATA_DIR`. **Single writer: `moldura-web`**, except `display.jso
 - `.writer.lock`: `flock` held by `moldura-web` for its lifetime.
 - `config.json`: `AppConfig` (`slideshow_interval_secs`, `sort_order`, `brightness_pct`, `night_dim { enabled, start_hhmm, end_hhmm, brightness_pct }`, `timezone`, `updates { auto_check, auto_install }`). Every field is `serde(default)` and unknown fields are ignored, so old and new versions stay compatible.
 - `display.json`: persistent mirror of the run-dir file. Written only when it changes, staged as `.display.json.tmp` in the same dir.
-- `wifi.conf`: Wi-Fi credentials from the web setup flow (`020`). `/boot/wifi.conf` overrides it.
+- `wifi.conf`: Wi-Fi credentials from the web setup flow (`020`), supporting multiple `SSID=`/`PSK=` entries in priority order. Merged with `/boot/wifi.conf`, which takes precedence for matching SSIDs, priority, and `COUNTRY`.
 - `.session-key`: HMAC key for PIN sessions (`021`).
 - `update/`: OTA spool (`downloaded/`, `pending/`) and `status.json` (`019`). In-progress downloads resume from `.tmp/update-<version>.mup.part`.
 - `.clock`: root-owned marker whose mtime is the last known wall-clock time (no RTC); restored at boot and refreshed on NTP sync (if stale by ≥ 24 h), at most daily by `S10data-mount`, and on clean shutdown (`022`).
@@ -49,7 +49,7 @@ Inside `MOLDURA_RUN_DIR` (tmpfs):
 - `wifi-scan.json`: cached scan results (`020`).
 
 ### 2. Boot Config (`/boot` = `MOLDURA_CFG` FAT partition, mounted read-only)
-- `wifi.conf`: `SSID=`, `PSK=`, `COUNTRY=` (CRLF and BOM tolerated).
+- `wifi.conf`: `COUNTRY=` plus one or more `SSID=`/`PSK=` entries in priority order (CRLF and BOM tolerated).
 - `moldura.conf`: whitelisted `KEY=VALUE` lines, parsed and never sourced: `HOSTNAME` (default `moldura`), `ROTATION` (`0|90|180|270`), `ADMIN_PIN` (optional), `UPDATE_URL` (optional OTA feed override), `MAX_RESOLUTION` (`WIDTHxHEIGHT` | `native`, default `1920x1200` by pixel count; exported as `MOLDURA_MAX_RESOLUTION` to `moldura-display`, `022`).
 - `autoboot.txt`: `[all] tryboot_a_b=1 boot_partition=<committed 2|3>` + `[tryboot] boot_partition=<trial 2|3>`. Written only by `moldura-update` (arm trial) and `S90moldura-commit` (commit), by remounting `/boot` rw in place (`019`, `022`).
 - `authorized_keys`: root's SSH keys, developer images only (`MOLDURA_DEV=1`, `022`).
@@ -70,7 +70,7 @@ Inside `MOLDURA_RUN_DIR` (tmpfs):
 - `GET /api/status` → `200 { display, display_known, photo_count, storage_total_bytes, storage_free_bytes, uptime_secs, hostname, network, data_status, time_synced, undervoltage_detected, version }`
 - `GET /api/session` → `{ pin_required, authenticated }`. `POST /api/session { pin }` → `204` + cookie / `401` / `429`. `DELETE /api/session` (`021`).
 - `GET /api/export.zip`: streamed store-only ZIP of all photos (`021`).
-- `GET /api/wifi`, `GET /api/wifi/scan`, `PUT /api/wifi { ssid, psk, country }` (`020`).
+- `GET /api/wifi` (effective status, `connected_ssid`, `country`, and priority-ordered `networks[]`), `GET /api/wifi/scan`, `PUT /api/wifi` (single or multi-network replace), `POST /api/wifi/networks` (add/update), `DELETE /api/wifi/networks?ssid=…`, `PUT /api/wifi/networks/order { ssids }`, `PUT /api/wifi/country { country }` (`020`).
 - `GET /api/update` (state, available version, progress), `POST /api/update/check`, `POST /api/update/install`, `POST /api/update` (manual signed-bundle upload) (`019`). The frame polls `<UPDATE_URL>/<board>/latest.json` (ed25519-signed) over HTTPS once time is synced.
 - With `ADMIN_PIN` set, everything except static assets and `/api/session` requires a session (`401` otherwise). Always: a foreign `Host` → `421`; a cross-origin state-changing request → `403`.
 

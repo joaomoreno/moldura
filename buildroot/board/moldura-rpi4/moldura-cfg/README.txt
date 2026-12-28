@@ -4,8 +4,9 @@ Moldura Digital Photo Frame - Boot Configuration Partition (MOLDURA_CFG)
 Files on this partition:
 - moldura.conf : Set HOSTNAME, ROTATION (0/90/180/270), ADMIN_PIN, UPDATE_URL,
                  MAX_RESOLUTION.
-- wifi.conf    : Optional Wi-Fi credentials (SSID, PSK, COUNTRY). Overrides
-                 settings saved via the web setup hotspot.
+- wifi.conf    : Optional Wi-Fi credentials (COUNTRY plus one or more SSID/PSK
+                 entries in priority order). Merged with networks saved via the
+                 web UI, with entries here taking precedence.
 - autoboot.txt : RPi4 A/B boot slot selector (do not edit manually).
 - authorized_keys : (developer images only) SSH public keys for root.
 
