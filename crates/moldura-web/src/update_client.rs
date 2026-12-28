@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{RwLock, Semaphore};
 use tracing::{info, warn};
+use uuid::Uuid;
 
 pub const DEFAULT_UPDATE_URL: &str = "https://github.com/moldura/moldura/releases/latest/download";
 pub const DEFAULT_BOARD: &str = "rpi4";
@@ -956,8 +957,9 @@ impl UpdateClient {
         Ok(dest)
     }
 
-    /// Verifies a manually uploaded `.mup` file in `.tmp/`, moves it to `downloaded/`,
-    /// and sets state to `Downloaded` so the user can trigger install.
+    /// Verifies a manually uploaded `.mup` file (staged in RAM `/tmp` or `<data>/.tmp/`),
+    /// atomically commits it into `downloaded/`, and sets state to `Downloaded` so the user
+    /// can trigger install.
     pub async fn accept_manual_bundle(&self, tmp_bundle_path: &Path) -> Result<BundleManifest> {
         let _op = self.op_lock.lock().await;
         let pubkey_bytes = fs::read(&self.config.pubkey_path)
@@ -972,10 +974,7 @@ impl UpdateClient {
 
         fs::create_dir_all(self.downloaded_dir())?;
         let dest = self.downloaded_bundle_path(&manifest.version);
-        fs::rename(tmp_bundle_path, &dest)?;
-        if let Ok(dir) = File::open(self.downloaded_dir()) {
-            let _ = dir.sync_all();
-        }
+        self.commit_verified_bundle(tmp_bundle_path, &dest)?;
 
         let size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
         self.update_and_persist(|s| {
@@ -996,6 +995,67 @@ impl UpdateClient {
         .await?;
 
         Ok(manifest)
+    }
+
+    /// Moves `src` to `dest` on `/data/update/downloaded/`, handling both same-filesystem
+    /// rename and cross-device (`tmpfs` -> `ext4`) atomic staged copy + fsync.
+    fn commit_verified_bundle(&self, src: &Path, dest: &Path) -> Result<()> {
+        match fs::rename(src, dest) {
+            Ok(()) => {
+                if let Ok(file) = File::open(dest) {
+                    file.sync_all()?;
+                }
+                if let Ok(dir) = File::open(self.downloaded_dir()) {
+                    dir.sync_all()?;
+                }
+                Ok(())
+            }
+            Err(err) if is_cross_device_error(&err) => {
+                self.copy_and_commit_bundle(src, dest)?;
+                let _ = fs::remove_file(src);
+                Ok(())
+            }
+            Err(err) => Err(err).with_context(|| {
+                format!(
+                    "moving verified bundle {} to {}",
+                    src.display(),
+                    dest.display()
+                )
+            }),
+        }
+    }
+
+    fn copy_and_commit_bundle(&self, src: &Path, dest: &Path) -> Result<()> {
+        let tmp_dir = self.paths.tmp_dir();
+        fs::create_dir_all(&tmp_dir)?;
+        let stage = tmp_dir.join(format!("verified-{}.mup.part", Uuid::new_v4()));
+
+        let copy_res = (|| -> Result<()> {
+            let mut reader = File::open(src)
+                .with_context(|| format!("opening staged bundle {}", src.display()))?;
+            let mut writer = File::create(&stage)
+                .with_context(|| format!("creating data staging file {}", stage.display()))?;
+            std::io::copy(&mut reader, &mut writer)?;
+            writer.flush()?;
+            writer.sync_all()?;
+            Ok(())
+        })();
+
+        if let Err(err) = copy_res {
+            let _ = fs::remove_file(&stage);
+            return Err(err);
+        }
+
+        if let Err(err) = fs::rename(&stage, dest) {
+            let _ = fs::remove_file(&stage);
+            return Err(err)
+                .with_context(|| format!("renaming {} to {}", stage.display(), dest.display()));
+        }
+
+        if let Ok(dir) = File::open(self.downloaded_dir()) {
+            dir.sync_all()?;
+        }
+        Ok(())
     }
 
     /// Moves a verified downloaded bundle into `/data/update/pending/` for `S30moldura-updater`.
@@ -1129,6 +1189,10 @@ impl UpdateClient {
             }
         })
     }
+}
+
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    err.kind() == ErrorKind::CrossesDevices || err.raw_os_error() == Some(18)
 }
 
 fn find_first_mup(dir: &Path) -> Option<PathBuf> {
@@ -1488,5 +1552,27 @@ mod tests {
         assert_eq!(client.status().await.state, UpdateState::Idle);
 
         server_task.abort();
+    }
+
+    #[test]
+    fn copy_and_commit_bundle_atomically_commits_cross_device_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = test_signing_key();
+        let client = setup_client(&tmp, &key, "http://127.0.0.1:9");
+
+        let src = tmp.path().join("ram-staged.mup");
+        let payload = b"verified-mup-payload-bytes";
+        fs::write(&src, payload).unwrap();
+
+        fs::create_dir_all(client.downloaded_dir()).unwrap();
+        let dest = client.downloaded_bundle_path("0.2.0");
+        client.copy_and_commit_bundle(&src, &dest).unwrap();
+
+        assert_eq!(fs::read(&dest).unwrap(), payload);
+        assert_eq!(
+            fs::read_dir(client.paths.tmp_dir()).unwrap().count(),
+            0,
+            "staging temp file must be renamed away from /data/.tmp"
+        );
     }
 }

@@ -60,6 +60,7 @@ supervise() {
 	_backoff=1
 	while :; do
 		truncate_log_if_needed
+		rm -rf /tmp/moldura-update-staging
 		_spawn_ts=$(date +%s)
 
 		chpst -u moldura-web:moldura nice -n 10 "$BIN" >> "$LOG_FILE" 2>&1 &
@@ -109,7 +110,8 @@ start() {
 	MOLDURA_DATA_DIR="$DATA_DIR"
 	MOLDURA_RUN_DIR="$RUN_DIR"
 	MOLDURA_HTTP_PORT="${MOLDURA_HTTP_PORT:-80}"
-	export MOLDURA_DATA_DIR MOLDURA_RUN_DIR MOLDURA_HTTP_PORT
+	MOLDURA_UPDATE_STAGING_DIR="/tmp/moldura-update-staging"
+	export MOLDURA_DATA_DIR MOLDURA_RUN_DIR MOLDURA_HTTP_PORT MOLDURA_UPDATE_STAGING_DIR
 
 	supervise &
 }

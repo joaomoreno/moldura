@@ -356,25 +356,35 @@ impl PhotoStorage {
     }
 
     pub fn storage_stats(&self) -> Result<StorageStats> {
-        let stat = rustix::fs::statvfs(self.paths.data_dir())
-            .map_err(std::io::Error::from)
-            .with_context(|| format!("statvfs on {}", self.paths.data_dir().display()))?;
-
-        let block_size = if stat.f_frsize > 0 {
-            stat.f_frsize
-        } else {
-            stat.f_bsize
-        };
-
-        Ok(StorageStats {
-            total_bytes: block_size.saturating_mul(stat.f_blocks),
-            free_bytes: block_size.saturating_mul(stat.f_bavail),
-        })
+        storage_stats_at(self.paths.data_dir())
     }
 
     pub fn has_space_for(&self, incoming_bytes: u64) -> Result<bool> {
         Ok(has_space_for_stats(self.storage_stats()?, incoming_bytes))
     }
+}
+
+/// Returns `(total_bytes, free_bytes)` for the filesystem containing `path`.
+pub fn storage_stats_at(path: &Path) -> Result<StorageStats> {
+    let stat = rustix::fs::statvfs(path)
+        .map_err(std::io::Error::from)
+        .with_context(|| format!("statvfs on {}", path.display()))?;
+
+    let block_size = if stat.f_frsize > 0 {
+        stat.f_frsize
+    } else {
+        stat.f_bsize
+    };
+
+    Ok(StorageStats {
+        total_bytes: block_size.saturating_mul(stat.f_blocks),
+        free_bytes: block_size.saturating_mul(stat.f_bavail),
+    })
+}
+
+/// Returns available bytes for unprivileged writes on the filesystem containing `path`.
+pub fn free_bytes_at(path: &Path) -> Result<u64> {
+    Ok(storage_stats_at(path)?.free_bytes)
 }
 
 /// Pure headroom check: requires `free_bytes - incoming_bytes >= max(5% of total, 256 MiB)`.

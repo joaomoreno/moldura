@@ -1,18 +1,77 @@
 use std::fs::{self, File};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Multipart, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use moldura_core::storage::free_bytes_at;
+use moldura_core::MolduraPaths;
 use serde_json::json;
 use tracing::warn;
 use uuid::Uuid;
 
 use crate::server::WebState;
 use crate::update_client::{UpdateClient, UpdateState};
+
+/// Extra RAM headroom kept free in `/tmp` when staging a manual OTA upload.
+const RAM_STAGING_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
+/// Minimum free RAM required in `/tmp` when `Content-Length` is absent.
+const DEFAULT_RAM_STAGING_MIN_BYTES: u64 = 256 * 1024 * 1024;
+
+struct StagingFileGuard {
+    path: PathBuf,
+}
+
+impl StagingFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl Drop for StagingFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn ram_update_staging_dir() -> PathBuf {
+    std::env::var_os("MOLDURA_UPDATE_STAGING_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("moldura-update-staging"))
+}
+
+fn existing_ancestor(path: &Path) -> &Path {
+    let mut cur = path;
+    while !cur.exists() {
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() => cur = p,
+            _ => break,
+        }
+    }
+    cur
+}
+
+/// Picks RAM-backed `/tmp/moldura-update-staging` when enough free space is
+/// available so rejected/corrupt OTA uploads never write to `/data` flash,
+/// falling back to `<data>/.tmp` on very low-RAM systems.
+fn choose_staging_dir(paths: &MolduraPaths, expected_bytes: Option<u64>) -> (PathBuf, bool) {
+    let ram_dir = ram_update_staging_dir();
+    let required = expected_bytes
+        .map(|n| n.saturating_add(RAM_STAGING_HEADROOM_BYTES))
+        .unwrap_or(DEFAULT_RAM_STAGING_MIN_BYTES);
+
+    let probe = existing_ancestor(&ram_dir);
+    let ram_has_room = free_bytes_at(probe).is_ok_and(|free| free >= required);
+    if ram_has_room && fs::create_dir_all(&ram_dir).is_ok() {
+        return (ram_dir, true);
+    }
+    (paths.tmp_dir(), false)
+}
 
 pub fn router() -> Router<WebState> {
     Router::new()
@@ -111,19 +170,47 @@ async fn trigger_update_install(State(state): State<WebState>) -> Response {
     error_response(StatusCode::CONFLICT, "no update available to install")
 }
 
-async fn upload_manual_update(State(state): State<WebState>, mut multipart: Multipart) -> Response {
+async fn upload_manual_update(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
     let client = client_for_state(&state);
-    if let Err(err) = fs::create_dir_all(state.paths.tmp_dir()) {
-        return error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to create tmp dir: {err}"),
-        );
+    let content_length = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+
+    if let Some(len) = content_length {
+        match state.storage.has_space_for(len) {
+            Ok(true) => {}
+            Ok(false) => {
+                return error_response(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "not enough free space for update",
+                );
+            }
+            Err(err) => {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("storage check failed: {err}"),
+                );
+            }
+        }
     }
 
-    let tmp_path = state
-        .paths
-        .tmp_dir()
-        .join(format!("upload-{}.mup.part", Uuid::new_v4()));
+    let (staging_dir, is_ram_staging) = choose_staging_dir(&state.paths, content_length);
+    if !is_ram_staging {
+        if let Err(err) = fs::create_dir_all(&staging_dir) {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to create tmp dir: {err}"),
+            );
+        }
+    }
+
+    let tmp_path = staging_dir.join(format!("upload-{}.mup.part", Uuid::new_v4()));
+    let _guard = StagingFileGuard::new(tmp_path.clone());
 
     let mut received_file = false;
     let mut total_bytes = 0u64;
@@ -148,7 +235,6 @@ async fn upload_manual_update(State(state): State<WebState>, mut multipart: Mult
         while let Ok(Some(chunk)) = field.chunk().await {
             total_bytes += chunk.len() as u64;
             if let Err(err) = file.write_all(&chunk) {
-                let _ = fs::remove_file(&tmp_path);
                 return error_response(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("failed writing upload: {err}"),
@@ -156,8 +242,12 @@ async fn upload_manual_update(State(state): State<WebState>, mut multipart: Mult
             }
         }
 
-        if let Err(err) = file.flush().and_then(|_| file.sync_all()) {
-            let _ = fs::remove_file(&tmp_path);
+        let flush_res = if is_ram_staging {
+            file.flush()
+        } else {
+            file.flush().and_then(|_| file.sync_all())
+        };
+        if let Err(err) = flush_res {
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("failed syncing upload: {err}"),
@@ -167,21 +257,18 @@ async fn upload_manual_update(State(state): State<WebState>, mut multipart: Mult
     }
 
     if !received_file || total_bytes == 0 {
-        let _ = fs::remove_file(&tmp_path);
         return error_response(StatusCode::BAD_REQUEST, "missing update bundle file");
     }
 
     match state.storage.has_space_for(total_bytes) {
         Ok(true) => {}
         Ok(false) => {
-            let _ = fs::remove_file(&tmp_path);
             return error_response(
                 StatusCode::INSUFFICIENT_STORAGE,
                 "not enough free space for update",
             );
         }
         Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
             return error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("storage check failed: {err}"),
@@ -194,10 +281,7 @@ async fn upload_manual_update(State(state): State<WebState>, mut multipart: Mult
             let status = client.status().await;
             (StatusCode::OK, Json(status)).into_response()
         }
-        Err(err) => {
-            let _ = fs::remove_file(&tmp_path);
-            error_response(StatusCode::BAD_REQUEST, format!("{err:#}"))
-        }
+        Err(err) => error_response(StatusCode::BAD_REQUEST, format!("{err:#}")),
     }
 }
 
@@ -387,7 +471,7 @@ mod tests {
         let app = build_router(env.state.clone());
         let boundary = "----MolduraTestBoundary";
 
-        // 1. Corrupt / unsigned upload -> 400 Bad Request
+        // 1. Corrupt / unsigned upload -> 400 Bad Request, with zero writes to /data
         let bad_body = multipart_mup_body(boundary, b"not a valid tar");
         let bad_resp = app
             .clone()
@@ -406,6 +490,15 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(bad_resp.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            !env.state.paths.update_dir().exists(),
+            "rejected manual update must not create /data/update"
+        );
+        assert_eq!(
+            fs::read_dir(env.state.paths.tmp_dir()).unwrap().count(),
+            0,
+            "rejected manual update must leave /data/.tmp empty"
+        );
 
         // 2. Valid signed bundle -> 200 OK, state = Downloaded, then POST /api/update/install -> 202
         let mup = build_mup(&env.signing_key, "0.2.0", "rpi4");
