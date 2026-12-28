@@ -1,14 +1,24 @@
 #!/bin/sh
 set -u
 
-CONF_LIB="/usr/lib/moldura/conf.sh"
+CONF_LIB="${MOLDURA_CONF_LIB:-/usr/lib/moldura/conf.sh}"
 CLOCK_LIB="${MOLDURA_CLOCK_LIB:-/usr/lib/moldura/clock.sh}"
 CLOCK_SAVE_SECS="${MOLDURA_CLOCK_SAVE_SECS:-86400}"
 RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
 BOOT_DIR="${MOLDURA_BOOT_DIR:-/boot}"
 DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
-AP_FALLBACK="/usr/libexec/moldura/ap-fallback"
+AP_FALLBACK="${MOLDURA_AP_FALLBACK:-/usr/libexec/moldura/ap-fallback}"
 AP_TIMEOUT_SECS="${MOLDURA_AP_TIMEOUT_SECS:-120}"
+WLAN_IFACE="${MOLDURA_WLAN_IFACE:-wlan0}"
+ETH_IFACE="${MOLDURA_ETH_IFACE:-eth0}"
+SYS_NET_DIR="${MOLDURA_SYS_NET_DIR:-/sys/class/net}"
+PID_DIR="${MOLDURA_PID_DIR:-/run}"
+WPA_CONF="${MOLDURA_WPA_CONF:-/tmp/wpa_supplicant.conf}"
+WPA_TIMEOUT_SECS="${MOLDURA_WPA_TIMEOUT_SECS:-20}"
+WIFI_WATCH="${MOLDURA_WIFI_WATCH:-1}"
+WIFI_WATCH_POLL_SECS="${MOLDURA_WIFI_WATCH_POLL_SECS:-5}"
+
+CONNECTED_SSID=""
 
 if [ -r "$CONF_LIB" ]; then
 	# shellcheck disable=SC1090
@@ -20,7 +30,7 @@ if [ -r "$CLOCK_LIB" ]; then
 fi
 
 json_escape() {
-	printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+	printf '%s\n' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
 }
 
 json_str_or_null() {
@@ -56,6 +66,30 @@ save_clock_after_ntp() {
 	fi
 }
 
+wifi_conf_fingerprint() {
+	_cfg="${DATA_DIR}/wifi.conf"
+	if [ -r "$_cfg" ]; then
+		cksum "$_cfg" 2>/dev/null || printf 'present'
+	else
+		printf 'missing'
+	fi
+}
+
+get_connected_ssid() {
+	wpa_cli -i "$WLAN_IFACE" status 2>/dev/null | sed -n 's/^ssid=//p' | head -n 1
+}
+
+stop_wifi_services() {
+	if [ -f "${PID_DIR}/wpa_supplicant.pid" ]; then
+		kill "$(cat "${PID_DIR}/wpa_supplicant.pid" 2>/dev/null || true)" >/dev/null 2>&1 || true
+		rm -f "${PID_DIR}/wpa_supplicant.pid"
+	fi
+	if [ -f "${PID_DIR}/udhcpc.${WLAN_IFACE}.pid" ]; then
+		kill "$(cat "${PID_DIR}/udhcpc.${WLAN_IFACE}.pid" 2>/dev/null || true)" >/dev/null 2>&1 || true
+		rm -f "${PID_DIR}/udhcpc.${WLAN_IFACE}.pid"
+	fi
+}
+
 start_ntp_sync() {
 	(
 		if command -v chronyc >/dev/null 2>&1; then
@@ -74,32 +108,32 @@ start_ntp_sync() {
 }
 
 try_ethernet() {
-	[ -d /sys/class/net/eth0 ] || return 1
-	ip link set eth0 up >/dev/null 2>&1 || true
+	[ -d "${SYS_NET_DIR}/${ETH_IFACE}" ] || return 1
+	ip link set "$ETH_IFACE" up >/dev/null 2>&1 || true
 	# Brief settle for PHY carrier detection (non-blocking feel, max ~1s)
 	_tries=0
 	_carrier=""
 	while [ "$_tries" -lt 10 ]; do
-		if [ -r /sys/class/net/eth0/carrier ]; then
-			_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || printf '')
+		if [ -r "${SYS_NET_DIR}/${ETH_IFACE}/carrier" ]; then
+			_carrier=$(cat "${SYS_NET_DIR}/${ETH_IFACE}/carrier" 2>/dev/null || printf '')
 			[ "$_carrier" = "1" ] && break
 		fi
 		sleep 0.2 2>/dev/null || sleep 1
 		_tries=$((_tries + 1))
 	done
-	if [ -r /sys/class/net/eth0/carrier ]; then
-		_carrier=$(cat /sys/class/net/eth0/carrier 2>/dev/null || printf '')
+	if [ -r "${SYS_NET_DIR}/${ETH_IFACE}/carrier" ]; then
+		_carrier=$(cat "${SYS_NET_DIR}/${ETH_IFACE}/carrier" 2>/dev/null || printf '')
 	fi
-	if [ "$_carrier" = "0" ] && ! ip link show dev eth0 2>/dev/null | grep -q 'LOWER_UP'; then
+	if [ "$_carrier" = "0" ] && ! ip link show dev "$ETH_IFACE" 2>/dev/null | grep -q 'LOWER_UP'; then
 		return 1
 	fi
 
-	write_network_json "connecting" "eth0" "" ""
-	if udhcpc -i eth0 -n -q -t 5 -T 2 >/dev/null 2>&1; then
-		_ip=$(get_iface_ip eth0)
+	write_network_json "connecting" "$ETH_IFACE" "" ""
+	if udhcpc -i "$ETH_IFACE" -n -q -t 5 -T 2 >/dev/null 2>&1; then
+		_ip=$(get_iface_ip "$ETH_IFACE")
 		if [ -n "$_ip" ]; then
-			udhcpc -i eth0 -b -p /run/udhcpc.eth0.pid >/dev/null 2>&1 || true
-			write_network_json "connected" "eth0" "" "$_ip"
+			udhcpc -i "$ETH_IFACE" -b -p "${PID_DIR}/udhcpc.${ETH_IFACE}.pid" >/dev/null 2>&1 || true
+			write_network_json "connected" "$ETH_IFACE" "" "$_ip"
 			start_ntp_sync
 			return 0
 		fi
@@ -107,125 +141,195 @@ try_ethernet() {
 	return 1
 }
 
-write_wpa_conf() {
-	_conf_out="$1"
-	_ssid="$2"
-	_psk="$3"
-	_country="$4"
+wait_wpa_associated() {
+	_wait=0
+	while [ "$_wait" -lt "$WPA_TIMEOUT_SECS" ]; do
+		if wpa_cli -i "$WLAN_IFACE" status 2>/dev/null | grep -q '^wpa_state=COMPLETED$'; then
+			return 0
+		fi
+		sleep 1
+		_wait=$((_wait + 1))
+	done
+	return 1
+}
 
-	umask 077
-	{
-		printf 'ctrl_interface=/run/wpa_supplicant\n'
-		printf 'update_config=0\n'
-		if [ -n "$_country" ]; then
-			printf 'country=%s\n' "$_country"
+obtain_wifi_lease() {
+	if [ -f "${PID_DIR}/udhcpc.${WLAN_IFACE}.pid" ]; then
+		kill "$(cat "${PID_DIR}/udhcpc.${WLAN_IFACE}.pid" 2>/dev/null || true)" >/dev/null 2>&1 || true
+		rm -f "${PID_DIR}/udhcpc.${WLAN_IFACE}.pid"
+	fi
+
+	if udhcpc -i "$WLAN_IFACE" -n -q -t 5 -T 2 >/dev/null 2>&1; then
+		_ip=$(get_iface_ip "$WLAN_IFACE")
+		if [ -n "$_ip" ]; then
+			udhcpc -i "$WLAN_IFACE" -b -p "${PID_DIR}/udhcpc.${WLAN_IFACE}.pid" >/dev/null 2>&1 || true
+			_assoc_ssid=$(get_connected_ssid)
+			if [ -z "$_assoc_ssid" ] && [ "${WIFI_COUNT:-0}" -eq 1 ]; then
+				_assoc_ssid="${WIFI_SSID:-}"
+			fi
+			CONNECTED_SSID="$_assoc_ssid"
+			write_network_json "connected" "$WLAN_IFACE" "$CONNECTED_SSID" "$_ip"
+			start_ntp_sync
+			return 0
 		fi
-		if [ -n "$_psk" ] && command -v wpa_passphrase >/dev/null 2>&1; then
-			wpa_passphrase "$_ssid" "$_psk"
-		elif [ -n "$_psk" ]; then
-			printf 'network={\n\tssid="%s"\n\tpsk="%s"\n}\n' "$_ssid" "$_psk"
-		else
-			printf 'network={\n\tssid="%s"\n\tkey_mgmt=NONE\n}\n' "$_ssid"
-		fi
-	} > "$_conf_out"
+	fi
+	return 1
 }
 
 try_wifi() {
-	_wifi_cfg=""
-	if [ -r "${BOOT_DIR}/wifi.conf" ] && load_wifi_conf "${BOOT_DIR}/wifi.conf"; then
-		_wifi_cfg="${BOOT_DIR}/wifi.conf"
-	elif [ -r "${DATA_DIR}/wifi.conf" ] && load_wifi_conf "${DATA_DIR}/wifi.conf"; then
-		_wifi_cfg="${DATA_DIR}/wifi.conf"
+	CONNECTED_SSID=""
+	if ! load_wifi_confs "${BOOT_DIR}/wifi.conf" "${DATA_DIR}/wifi.conf"; then
+		return 2
 	fi
-
-	[ -n "$_wifi_cfg" ] || return 2
 
 	# Wait briefly for wlan0 if brcmfmac is still loading asynchronously via udevd
 	_wlan_tries=0
-	while [ ! -d /sys/class/net/wlan0 ] && [ "$_wlan_tries" -lt 25 ]; do
+	while [ ! -d "${SYS_NET_DIR}/${WLAN_IFACE}" ] && [ "$_wlan_tries" -lt 25 ]; do
 		sleep 0.2 2>/dev/null || sleep 1
 		_wlan_tries=$((_wlan_tries + 1))
 	done
-	[ -d /sys/class/net/wlan0 ] || return 2
+	[ -d "${SYS_NET_DIR}/${WLAN_IFACE}" ] || return 2
 
 	if [ -n "${WIFI_COUNTRY:-}" ] && command -v iw >/dev/null 2>&1; then
 		iw reg set "$WIFI_COUNTRY" >/dev/null 2>&1 || true
 	fi
 
-	write_network_json "connecting" "wlan0" "$WIFI_SSID" ""
-	ip link set wlan0 up >/dev/null 2>&1 || true
-
-	if [ -f /run/wpa_supplicant.pid ]; then
-		kill "$(cat /run/wpa_supplicant.pid 2>/dev/null || true)" >/dev/null 2>&1 || true
-		rm -f /run/wpa_supplicant.pid
+	_connecting_ssid=""
+	if [ "${WIFI_COUNT:-0}" -eq 1 ]; then
+		_connecting_ssid="${WIFI_SSID:-}"
 	fi
+	write_network_json "connecting" "$WLAN_IFACE" "$_connecting_ssid" ""
+	ip link set "$WLAN_IFACE" up >/dev/null 2>&1 || true
 
-	write_wpa_conf /tmp/wpa_supplicant.conf "$WIFI_SSID" "${WIFI_PSK:-}" "${WIFI_COUNTRY:-}"
-	if ! wpa_supplicant -B -i wlan0 -c /tmp/wpa_supplicant.conf -P /run/wpa_supplicant.pid >/dev/null 2>&1; then
+	stop_wifi_services
+
+	if ! moldura_write_wpa_conf "$WPA_CONF" "${BOOT_DIR}/wifi.conf" "${DATA_DIR}/wifi.conf"; then
+		return 2
+	fi
+	if ! wpa_supplicant -B -i "$WLAN_IFACE" -c "$WPA_CONF" -P "${PID_DIR}/wpa_supplicant.pid" >/dev/null 2>&1; then
 		return 1
 	fi
 
-	_wait=0
-	_assoc=0
-	while [ "$_wait" -lt 20 ]; do
-		if wpa_cli -i wlan0 status 2>/dev/null | grep -q '^wpa_state=COMPLETED$'; then
-			_assoc=1
-			break
-		fi
-		sleep 1
-		_wait=$((_wait + 1))
-	done
-	[ "$_assoc" -eq 1 ] || return 1
-
-	if udhcpc -i wlan0 -n -q -t 5 -T 2 >/dev/null 2>&1; then
-		_ip=$(get_iface_ip wlan0)
-		if [ -n "$_ip" ]; then
-			udhcpc -i wlan0 -b -p /run/udhcpc.wlan0.pid >/dev/null 2>&1 || true
-			write_network_json "connected" "wlan0" "$WIFI_SSID" "$_ip"
-			start_ntp_sync
-			return 0
-		fi
+	if ! wait_wpa_associated; then
+		return 1
 	fi
-	return 1
+
+	if ! obtain_wifi_lease; then
+		return 1
+	fi
+	return 0
+}
+
+watch_wifi() {
+	_fp=$(wifi_conf_fingerprint)
+	_last_ssid="$CONNECTED_SSID"
+
+	while :; do
+		sleep "$WIFI_WATCH_POLL_SECS"
+
+		_cur_fp=$(wifi_conf_fingerprint)
+		if [ "$_cur_fp" != "$_fp" ]; then
+			_fp="$_cur_fp"
+			if ! load_wifi_confs "${BOOT_DIR}/wifi.conf" "${DATA_DIR}/wifi.conf"; then
+				stop_wifi_services
+				ip addr flush dev "$WLAN_IFACE" >/dev/null 2>&1 || true
+				return 2
+			fi
+
+			if [ -n "${WIFI_COUNTRY:-}" ] && command -v iw >/dev/null 2>&1; then
+				iw reg set "$WIFI_COUNTRY" >/dev/null 2>&1 || true
+			fi
+
+			if ! moldura_write_wpa_conf "$WPA_CONF" "${BOOT_DIR}/wifi.conf" "${DATA_DIR}/wifi.conf"; then
+				stop_wifi_services
+				ip addr flush dev "$WLAN_IFACE" >/dev/null 2>&1 || true
+				return 2
+			fi
+
+			wpa_cli -i "$WLAN_IFACE" reconfigure >/dev/null 2>&1 || true
+
+			if wait_wpa_associated; then
+				_new_ssid=$(get_connected_ssid)
+				_cur_ip=$(get_iface_ip "$WLAN_IFACE")
+				if [ "$_new_ssid" != "$_last_ssid" ] || [ -z "$_cur_ip" ]; then
+					if obtain_wifi_lease; then
+						_last_ssid="$CONNECTED_SSID"
+					else
+						return 1
+					fi
+				fi
+			else
+				return 1
+			fi
+			continue
+		fi
+
+		if wpa_cli -i "$WLAN_IFACE" status 2>/dev/null | grep -q '^wpa_state=COMPLETED$'; then
+			_roam_ssid=$(get_connected_ssid)
+			if [ -n "$_roam_ssid" ] && [ "$_roam_ssid" != "$_last_ssid" ]; then
+				if obtain_wifi_lease; then
+					_last_ssid="$CONNECTED_SSID"
+				fi
+			fi
+		fi
+	done
 }
 
 main() {
 	mkdir -p "$RUN_DIR"
 	ip link set lo up >/dev/null 2>&1 || true
 
-	_eth_ok=0
 	if try_ethernet; then
-		_eth_ok=1
-	fi
-
-	# Also bring up Wi-Fi if configured; only overwrite network.json if eth0 isn't connected
-	if [ "$_eth_ok" -eq 1 ]; then
 		return 0
 	fi
 
-	try_wifi
-	_wifi_rc=$?
-	if [ "$_wifi_rc" -eq 0 ]; then
-		return 0
-	elif [ "$_wifi_rc" -eq 1 ]; then
-		write_network_json "failed" "wlan0" "${WIFI_SSID:-}" ""
-	else
-		write_network_json "unconfigured" "" "" ""
-	fi
-
-	# Wait up to AP_TIMEOUT_SECS for Ethernet link or recovery before starting AP fallback
-	_elapsed=0
-	while [ "$_elapsed" -lt "$AP_TIMEOUT_SECS" ]; do
-		if try_ethernet; then
-			return 0
+	while :; do
+		try_wifi
+		_wifi_rc=$?
+		if [ "$_wifi_rc" -eq 0 ]; then
+			if [ "$WIFI_WATCH" = "1" ]; then
+				watch_wifi
+				_wifi_rc=$?
+			else
+				return 0
+			fi
 		fi
-		sleep 5
-		_elapsed=$((_elapsed + 5))
-	done
 
-	if [ -x "$AP_FALLBACK" ]; then
-		exec "$AP_FALLBACK"
-	fi
+		if [ "$_wifi_rc" -eq 1 ]; then
+			if [ "${WIFI_COUNT:-0}" -eq 1 ]; then
+				write_network_json "failed" "$WLAN_IFACE" "${WIFI_SSID:-}" ""
+			else
+				write_network_json "failed" "$WLAN_IFACE" "" ""
+			fi
+		else
+			write_network_json "unconfigured" "" "" ""
+		fi
+
+		# Wait up to AP_TIMEOUT_SECS for Ethernet link or config update before starting AP fallback
+		_wait_fp=$(wifi_conf_fingerprint)
+		_elapsed=0
+		_retry_now=0
+		while [ "$_elapsed" -lt "$AP_TIMEOUT_SECS" ]; do
+			if try_ethernet; then
+				return 0
+			fi
+			if [ "$(wifi_conf_fingerprint)" != "$_wait_fp" ]; then
+				_retry_now=1
+				break
+			fi
+			sleep 5
+			_elapsed=$((_elapsed + 5))
+		done
+
+		if [ "$_retry_now" -eq 1 ]; then
+			continue
+		fi
+
+		if [ -x "$AP_FALLBACK" ]; then
+			exec "$AP_FALLBACK"
+		fi
+		return 0
+	done
 }
 
 main "$@"

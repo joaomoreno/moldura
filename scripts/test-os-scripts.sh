@@ -192,6 +192,162 @@ printf '0\n' > "$WORK/hwmon/hwmon1/in0_lcrit_alarm"
 moldura_power_poll "$WORK/hwmon/hwmon1" "$WORK/undervoltage" || true
 check "marker is sticky after alarm clears" test -e "$WORK/undervoltage"
 
+# --- multi-network wifi.conf parsing & wpa_supplicant.conf generation -----
+mkdir -p "$WORK/wifi"
+
+# 1. Single legacy file with BOM, CRLF, comments, spaces
+printf '\357\273\277# comment\r\nSSID=My Home WiFi\r\nPSK=secret123\r\nCOUNTRY= pt \r\n' > "$WORK/wifi/single.conf"
+check_eq "single legacy wifi.conf loads" "$(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/conf.sh"
+    load_wifi_conf "$WORK/wifi/single.conf"
+    printf '%s|%s|%s|%s' "$WIFI_COUNT" "$WIFI_SSID" "$WIFI_PSK" "$WIFI_COUNTRY"
+)" "1|My Home WiFi|secret123|pt"
+
+# 2. Legacy out-of-order PSK before SSID
+printf 'PSK=earlypass\nSSID=EarlyNet\nCOUNTRY=US\n' > "$WORK/wifi/ooo.conf"
+check_eq "legacy PSK-before-SSID loads" "$(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/conf.sh"
+    load_wifi_conf "$WORK/wifi/ooo.conf"
+    printf '%s|%s|%s|%s' "$WIFI_COUNT" "$WIFI_SSID" "$WIFI_PSK" "$WIFI_COUNTRY"
+)" "1|EarlyNet|earlypass|US"
+
+# 3. Multiple networks: passphrase, 64-hex PSK, open trailing network, duplicate SSID in same file
+HEX64="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+cat > "$WORK/wifi/multi.conf" <<EOF
+COUNTRY=GB
+
+SSID=Home=Net
+PSK=oldpass
+
+SSID=HexNet
+PSK=${HEX64}
+
+SSID=Home=Net
+PSK=new"pass\\1
+
+SSID=OpenGuest
+EOF
+check_eq "multi wifi.conf parses deduplicated entries in order" "$(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/conf.sh"
+    moldura_parse_wifi_confs "$WORK/wifi/multi.conf"
+)" "$(printf 'C:GB\nN:3\nS:Home=Net\nP:new"pass\\1\nS:HexNet\nP:%s\nS:OpenGuest\nP:' "$HEX64")"
+
+# 4. Merging boot + data: boot overrides duplicate SSID and country, preserves extra data networks
+cat > "$WORK/wifi/boot.conf" <<'EOF'
+COUNTRY=PT
+SSID=SharedNet
+PSK=bootpass123
+SSID=BootOnly
+PSK=bootonlypass
+EOF
+cat > "$WORK/wifi/data.conf" <<'EOF'
+COUNTRY=US
+SSID=SharedNet
+PSK=datapass123
+SSID=ParentsNet
+PSK=parentspass
+SSID=CafeOpen
+EOF
+check_eq "boot and data wifi.conf merge with boot precedence" "$(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/conf.sh"
+    moldura_parse_wifi_confs "$WORK/wifi/boot.conf" "$WORK/wifi/data.conf"
+)" "$(printf 'C:PT\nN:4\nS:SharedNet\nP:bootpass123\nS:BootOnly\nP:bootonlypass\nS:ParentsNet\nP:parentspass\nS:CafeOpen\nP:')"
+
+# 5. Boot file with COUNTRY only still loads data networks with boot country
+printf 'COUNTRY=DE\n' > "$WORK/wifi/boot-country-only.conf"
+check_eq "boot country-only applies to data networks" "$(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/conf.sh"
+    load_wifi_confs "$WORK/wifi/boot-country-only.conf" "$WORK/wifi/data.conf"
+    printf '%s|%s|%s' "$WIFI_COUNT" "$WIFI_COUNTRY" "$WIFI_SSID"
+)" "3|DE|SharedNet"
+
+# 6. Empty / missing wifi.conf returns non-zero and fails wpa_supplicant generation
+printf '# only comments\n' > "$WORK/wifi/empty.conf"
+check "empty wifi.conf returns non-zero" sh -c ". '${OVERLAY}/usr/lib/moldura/conf.sh'; ! load_wifi_confs '$WORK/wifi/missing.conf' '$WORK/wifi/empty.conf'"
+check "wpa_supplicant.conf not written when empty" sh -c ". '${OVERLAY}/usr/lib/moldura/conf.sh'; ! moldura_write_wpa_conf '$WORK/wifi/wpa-empty.conf' '$WORK/wifi/empty.conf' && test ! -e '$WORK/wifi/wpa-empty.conf'"
+
+# 7. wpa_supplicant.conf generation: priorities, escaping, 64-hex unquoted PSK, open network
+(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/conf.sh"
+    # Force deterministic fallback path (no wpa_passphrase) to inspect exact escaping
+    # shellcheck disable=SC2317,SC2329
+    wpa_passphrase() { return 1; }
+    moldura_write_wpa_conf "$WORK/wifi/wpa.conf" "$WORK/wifi/multi.conf"
+)
+check "wpa.conf has country=GB" grep -qx 'country=GB' "$WORK/wifi/wpa.conf"
+check "wpa.conf escapes quotes and backslashes in psk" grep -qF 'psk="new\"pass\\1"' "$WORK/wifi/wpa.conf"
+check "wpa.conf writes 64-hex psk unquoted" grep -qF "psk=${HEX64}" "$WORK/wifi/wpa.conf"
+check "wpa.conf writes key_mgmt=NONE for trailing open network" grep -qF 'key_mgmt=NONE' "$WORK/wifi/wpa.conf"
+check_eq "wpa.conf has 3 network blocks" "$(grep -c '^network={' "$WORK/wifi/wpa.conf")" "3"
+check_eq "wpa.conf assigns descending priorities 3,2,1" "$(sed -n 's/^[[:space:]]*priority=//p' "$WORK/wifi/wpa.conf" | tr '\n' ',')" "3,2,1,"
+check "no temp file left after wpa.conf write" test ! -e "$WORK/wifi/wpa.conf.tmp"
+
+# 8. network-up end-to-end with stubbed tools: connects to 2nd configured network and records its actual SSID
+mkdir -p "$WORK/net/bin" "$WORK/net/sys/wlan0" "$WORK/net/boot" "$WORK/net/data" "$WORK/net/run" "$WORK/net/pid"
+cat > "$WORK/net/boot/wifi.conf" <<'EOF'
+COUNTRY=PT
+SSID=HomeNet
+PSK=homepass123
+EOF
+cat > "$WORK/net/data/wifi.conf" <<'EOF'
+SSID=ParentsNet
+PSK=parentspass
+EOF
+cat > "$WORK/net/bin/ip" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "-4" ]; then
+    printf '3: wlan0    inet 192.168.50.25/24 brd 192.168.50.255 scope global wlan0\n'
+fi
+exit 0
+EOF
+cat > "$WORK/net/bin/iw" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$WORK/net/bin/wpa_supplicant" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$WORK/net/bin/wpa_cli" <<'EOF'
+#!/bin/sh
+printf 'wpa_state=COMPLETED\nssid=ParentsNet\n'
+EOF
+cat > "$WORK/net/bin/udhcpc" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+cat > "$WORK/net/bin/chronyc" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+cat > "$WORK/net/bin/ntpd" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$WORK/net/bin/"*
+PATH="$WORK/net/bin:$PATH" \
+MOLDURA_CONF_LIB="${OVERLAY}/usr/lib/moldura/conf.sh" \
+MOLDURA_BOOT_DIR="$WORK/net/boot" \
+MOLDURA_DATA_DIR="$WORK/net/data" \
+MOLDURA_RUN_DIR="$WORK/net/run" \
+MOLDURA_SYS_NET_DIR="$WORK/net/sys" \
+MOLDURA_PID_DIR="$WORK/net/pid" \
+MOLDURA_WPA_CONF="$WORK/net/wpa_supplicant.conf" \
+MOLDURA_WIFI_WATCH=0 \
+    "${OVERLAY}/usr/libexec/moldura/network-up"
+check "network-up generated wpa_supplicant.conf with both networks" \
+    sh -c "grep -q 'ssid=\"HomeNet\"' '$WORK/net/wpa_supplicant.conf' && grep -q 'ssid=\"ParentsNet\"' '$WORK/net/wpa_supplicant.conf'"
+check "network-up records actual associated SSID (ParentsNet) in network.json" \
+    grep -q '"ssid":"ParentsNet"' "$WORK/net/run/network.json"
+check "network-up records connected IP in network.json" \
+    grep -q '"ip":"192.168.50.25"' "$WORK/net/run/network.json"
+
 # --- kernel config checker ------------------------------------------------
 printf 'CONFIG_A=y\nCONFIG_B=y|m\n' > "$WORK/req.config"
 printf 'CONFIG_A=y\nCONFIG_B=m\n' > "$WORK/good.config"
