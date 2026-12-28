@@ -136,4 +136,4 @@ docs/                 Setup, Wi-Fi, OTA updating, security, and hardware guides
 
 Moldura's source code is licensed under the [MIT License](LICENSE).
 
-Pre-built OS images (`sdcard.img.xz` and `.mup` OTA bundles) are built with Buildroot and include third-party open-source components (such as the Linux kernel, BusyBox, and Mesa) under their respective licenses, including GPLv2/GPLv3/LGPL. Each GitHub Release publishes the Buildroot license manifest and notices (`moldura-<version>-rpi4-legal-info.tar.gz`) alongside the corresponding third-party source archive (`moldura-<version>-rpi4-sources.tar`).
+Pre-built OS images (`sdcard.img.xz` and `.mup` OTA bundles) are built with Buildroot and include third-party open-source components (such as the Linux kernel, BusyBox, and Mesa) under their respective licenses, including GPLv2/GPLv3/LGPL. Each GitHub Release publishes the Buildroot license manifest and notices (`moldura-<version>-rpi4-legal-info.tar.gz`) alongside the corresponding third-party source archive (`moldura-<version>-rpi4-sources.tar.part*`, reassemble with `cat moldura-<version>-rpi4-sources.tar.part* | tar -xf -`).

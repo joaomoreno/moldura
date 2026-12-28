@@ -218,9 +218,8 @@ jobs:
               -C "${LEGAL_OUT}/legal-info" \
               README buildroot.config manifest.csv licenses
             if [ -d "${LEGAL_OUT}/legal-info/sources" ]; then
-              tar -cf "dist/moldura-${VERSION}-rpi4-sources.tar" \
-                -C "${LEGAL_OUT}/legal-info" \
-                sources
+              tar -cf - -C "${LEGAL_OUT}/legal-info" sources \
+                | split -b 1500m -d - "dist/moldura-${VERSION}-rpi4-sources.tar.part"
             fi
           fi
           rm -rf "${LEGAL_OUT}"
