@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/home/dev/.cache/moldura-target}"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${HOME}/.cache/moldura-target}"
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}"
 
 MEDIA_DIR="${MOLDURA_MEDIA_DIR:-$REPO_ROOT/docs/media}"

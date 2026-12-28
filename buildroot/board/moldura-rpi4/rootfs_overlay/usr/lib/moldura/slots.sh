@@ -1,7 +1,7 @@
 #!/bin/sh
 # A/B slot helpers for Moldura OTA updates (Raspberry Pi tryboot).
 #
-# Partition layout (frozen, see issues/README.md):
+# Partition layout (frozen):
 #   1 MOLDURA_CFG  2 BOOT_A  3 BOOT_B  4 ROOTFS_A  5 ROOTFS_B  6 MOLDURA_DATA
 # PARTUUIDs are 4d4f4c44-5552-4100-0000-00000000000N.
 #
