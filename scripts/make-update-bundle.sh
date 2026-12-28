@@ -56,7 +56,7 @@ MIN_VERSION="0.1.0"
 BOOT_IMG=""
 ROOTFS_IMG=""
 PRIV_KEY=""
-URL_BASE="https://github.com/moldura/moldura/releases/latest/download"
+URL_BASE="https://github.com/joaomoreno/moldura/releases/latest/download"
 NOTES=""
 OUT_DIR="./output/ota"
 
@@ -166,10 +166,11 @@ BUNDLE_SHA="$(sha256sum "$BUNDLE_PATH" | awk '{print $1}')"
 BUNDLE_SIZE="$(wc -c < "$BUNDLE_PATH" | tr -d '[:space:]')"
 RELEASED_AT="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
 
-cat > "${OUT_DIR}/latest.json" <<EOF
+FEED_NAME="latest-${BOARD}.json"
+cat > "${OUT_DIR}/${FEED_NAME}" <<EOF
 {
   "version": "${VERSION}",
-  "url": "${URL_BASE}/${BOARD}/${BUNDLE_NAME}",
+  "url": "${URL_BASE}/${BUNDLE_NAME}",
   "size": ${BUNDLE_SIZE},
   "sha256": "${BUNDLE_SHA}",
   "notes": "${ESC_NOTES}",
@@ -178,7 +179,7 @@ cat > "${OUT_DIR}/latest.json" <<EOF
 }
 EOF
 
-sign_file_hex "$PRIV_KEY" "${OUT_DIR}/latest.json" "${OUT_DIR}/latest.json.sig"
+sign_file_hex "$PRIV_KEY" "${OUT_DIR}/${FEED_NAME}" "${OUT_DIR}/${FEED_NAME}.sig"
 
 echo "Built ${BUNDLE_PATH} (${BUNDLE_SIZE} bytes)"
-echo "Signed ${OUT_DIR}/latest.json and ${OUT_DIR}/latest.json.sig"
+echo "Signed ${OUT_DIR}/${FEED_NAME} and ${OUT_DIR}/${FEED_NAME}.sig"

@@ -526,7 +526,10 @@ async fn get_status(State(state): State<WebState>) -> Response {
         data_status,
         time_synced,
         undervoltage_detected,
-        version: env!("CARGO_PKG_VERSION"),
+        version: option_env!("MOLDURA_VERSION")
+            .map(|v| v.trim().strip_prefix('v').unwrap_or(v.trim()))
+            .filter(|v| !v.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION")),
     };
 
     (StatusCode::OK, Json(status)).into_response()

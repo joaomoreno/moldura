@@ -20,7 +20,8 @@ use tokio::sync::{RwLock, Semaphore};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-pub const DEFAULT_UPDATE_URL: &str = "https://github.com/moldura/moldura/releases/latest/download";
+pub const DEFAULT_UPDATE_URL: &str =
+    "https://github.com/joaomoreno/moldura/releases/latest/download";
 pub const DEFAULT_BOARD: &str = "rpi4";
 pub const DEFAULT_PUBKEY_PATH: &str = "/etc/moldura/update.pub";
 pub const DEFAULT_MOLDURA_CONF_PATH: &str = "/boot/moldura.conf";
@@ -107,7 +108,7 @@ pub struct PersistedUpdateStatus {
     pub rolled_back_version: Option<String>,
 }
 
-/// Signed release feed (`<UPDATE_URL>/<board>/latest.json`).
+/// Signed release feed (`<UPDATE_URL>/latest-<board>.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateFeed {
     pub version: String,
@@ -158,16 +159,34 @@ impl UpdateClientConfig {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .or_else(|| read_moldura_conf_key(Path::new(DEFAULT_MOLDURA_CONF_PATH), "UPDATE_URL"))
+            .or_else(|| {
+                option_env!("MOLDURA_DEFAULT_UPDATE_URL")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| DEFAULT_UPDATE_URL.to_owned());
 
         let board = std::env::var("MOLDURA_BOARD")
             .ok()
             .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                option_env!("MOLDURA_BOARD")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| DEFAULT_BOARD.to_owned());
 
         let current_version = std::env::var("MOLDURA_VERSION")
             .ok()
             .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                option_env!("MOLDURA_VERSION")
+                    .map(|s| s.trim().strip_prefix('v').unwrap_or(s.trim()))
+                    .filter(|s| !s.is_empty() && SemVer::parse(s).is_ok())
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_owned());
 
         let slot = std::env::var("MOLDURA_SLOT")
@@ -673,7 +692,7 @@ impl UpdateClient {
         Ok(())
     }
 
-    /// Checks `<update_url>/<board>/latest.json` + `.sig`, verifies signature & version.
+    /// Checks `<update_url>/latest-<board>.json` + `.sig`, verifies signature & version.
     pub async fn check_for_update(&self) -> Result<Option<UpdateFeed>> {
         let _op = self.op_lock.lock().await;
         self.preconditions_for_online_check()?;
@@ -729,7 +748,7 @@ impl UpdateClient {
 
     async fn check_inner(&self) -> Result<Option<UpdateFeed>> {
         let feed_url = format!(
-            "{}/{}/latest.json",
+            "{}/latest-{}.json",
             self.config.update_url, self.config.board
         );
         let sig_url = format!("{feed_url}.sig");
@@ -1399,7 +1418,7 @@ mod tests {
 
         let feed = UpdateFeed {
             version: "0.2.0".to_owned(),
-            url: format!("{base_url}/rpi4/moldura-0.2.0-rpi4.mup"),
+            url: format!("{base_url}/moldura-0.2.0-rpi4.mup"),
             size: bundle.len() as u64,
             sha256: bundle_sha,
             notes: "Bugfixes".to_owned(),
@@ -1419,15 +1438,15 @@ mod tests {
 
         let app = Router::new()
             .route(
-                "/rpi4/latest.json",
+                "/latest-rpi4.json",
                 get(|AxumState(s): AxumState<MockFeedState>| async move { s.feed_json }),
             )
             .route(
-                "/rpi4/latest.json.sig",
+                "/latest-rpi4.json.sig",
                 get(|AxumState(s): AxumState<MockFeedState>| async move { s.feed_sig }),
             )
             .route(
-                "/rpi4/moldura-0.2.0-rpi4.mup",
+                "/moldura-0.2.0-rpi4.mup",
                 get(
                     |AxumState(s): AxumState<MockFeedState>, headers: HeaderMap| async move {
                         s.bundle_hits.fetch_add(1, Ordering::SeqCst);
@@ -1529,11 +1548,11 @@ mod tests {
 
         let app = Router::new()
             .route(
-                "/rpi4/latest.json",
+                "/latest-rpi4.json",
                 get(|AxumState(s): AxumState<MockFeedState>| async move { s.feed_json }),
             )
             .route(
-                "/rpi4/latest.json.sig",
+                "/latest-rpi4.json.sig",
                 get(|AxumState(s): AxumState<MockFeedState>| async move { s.feed_sig }),
             )
             .with_state(mock_state);

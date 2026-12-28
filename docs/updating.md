@@ -5,7 +5,7 @@ Moldura updates the OS and applications over Wi-Fi or Ethernet using Raspberry P
 ## User Flow
 
 1. **Automatic check & background download:**
-   - Once the frame is connected to Wi-Fi/Ethernet and NTP has synced (`/run/moldura/time-synced`), `moldura-web` checks `<UPDATE_URL>/<board>/latest.json` (default `auto_check: true`).
+   - Once the frame is connected to Wi-Fi/Ethernet and NTP has synced (`/run/moldura/time-synced`), `moldura-web` checks `<UPDATE_URL>/latest-<board>.json` (default `auto_check: true`).
    - Downloads stream to `/data/.tmp/update-<version>.mup.part` using HTTP `Range` requests, resuming automatically across Wi-Fi drops, restarts, or power cuts.
    - After verifying the SHA-256 and Ed25519 signature against `/etc/moldura/update.pub`, the bundle moves to `/data/update/downloaded/`.
 2. **One-tap or automatic install:**
@@ -32,7 +32,7 @@ Add `UPDATE_URL=` to `moldura.conf` on the `MOLDURA_CFG` partition:
 UPDATE_URL=https://mirror.example.com/moldura
 ```
 
-The signature in `latest.json.sig` and `manifest.sig` is the trust anchor; mirrors cannot forge updates without the Ed25519 private key.
+The signature in `latest-<board>.json.sig` and `manifest.sig` is the trust anchor; mirrors cannot forge updates without the Ed25519 private key.
 
 ## RPi4 EEPROM Requirement
 
@@ -45,7 +45,7 @@ The signature in `latest.json.sig` and `manifest.sig` is the trust anchor; mirro
    ./scripts/make-update-bundle.sh --keygen moldura-release
    ```
    Store `moldura-release.key` in your CI secret store and copy `moldura-release.pub` to `buildroot/board/moldura-rpi4/rootfs_overlay/etc/moldura/update.pub`.
-2. Build and sign a `.mup` bundle and `latest.json` from Buildroot outputs:
+2. Build and sign a `.mup` bundle and `latest-<board>.json` from Buildroot outputs:
    ```sh
    ./scripts/make-update-bundle.sh \
      --version 0.2.0 \
@@ -56,4 +56,4 @@ The signature in `latest.json.sig` and `manifest.sig` is the trust anchor; mirro
      --key moldura-release.key \
      --out-dir output/ota
    ```
-3. Publish `moldura-0.2.0-rpi4.mup`, `latest.json`, and `latest.json.sig` under `<UPDATE_URL>/<board>/`.
+3. Publish `moldura-0.2.0-rpi4.mup`, `latest-rpi4.json`, and `latest-rpi4.json.sig` under `<UPDATE_URL>/`.
