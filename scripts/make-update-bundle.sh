@@ -15,7 +15,7 @@ Options:
   --boot <path>         Path to boot.vfat image
   --rootfs <path>       Path to rootfs.squashfs image
   --key <path>          Path to Ed25519 private key (PEM)
-  --url-base <url>      Base URL for latest.json download URL
+  --url-base <url>      Base URL for latest-<board>.json download URL
   --notes <text>        Release notes string
   --out-dir <dir>       Output directory (default: ./output/ota)
   --keygen <prefix>     Generate Ed25519 <prefix>.key (PEM) and <prefix>.pub (hex)

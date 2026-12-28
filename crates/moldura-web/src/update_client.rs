@@ -747,43 +747,42 @@ impl UpdateClient {
     }
 
     async fn check_inner(&self) -> Result<Option<UpdateFeed>> {
-        let feed_url = format!(
-            "{}/latest-{}.json",
-            self.config.update_url, self.config.board
-        );
-        let sig_url = format!("{feed_url}.sig");
+        let feed_name = format!("latest-{}.json", self.config.board);
+        let sig_name = format!("{feed_name}.sig");
+        let feed_url = format!("{}/{feed_name}", self.config.update_url);
+        let sig_url = format!("{}/{sig_name}", self.config.update_url);
 
         let feed_bytes = self
             .http
             .get(&feed_url)
             .send()
             .await
-            .context("fetching latest.json")?
+            .with_context(|| format!("fetching {feed_name}"))?
             .error_for_status()
-            .context("latest.json HTTP error")?
+            .with_context(|| format!("{feed_name} HTTP error"))?
             .bytes()
             .await
-            .context("reading latest.json body")?;
+            .with_context(|| format!("reading {feed_name} body"))?;
 
         let sig_bytes = self
             .http
             .get(&sig_url)
             .send()
             .await
-            .context("fetching latest.json.sig")?
+            .with_context(|| format!("fetching {sig_name}"))?
             .error_for_status()
-            .context("latest.json.sig HTTP error")?
+            .with_context(|| format!("{sig_name} HTTP error"))?
             .bytes()
             .await
-            .context("reading latest.json.sig body")?;
+            .with_context(|| format!("reading {sig_name} body"))?;
 
         let pubkey_bytes = fs::read(&self.config.pubkey_path)
             .with_context(|| format!("reading public key {}", self.config.pubkey_path.display()))?;
         verify_ed25519(&pubkey_bytes, &feed_bytes, &sig_bytes)
-            .context("verifying latest.json signature")?;
+            .with_context(|| format!("verifying {feed_name} signature"))?;
 
         let feed: UpdateFeed =
-            serde_json::from_slice(&feed_bytes).context("parsing latest.json")?;
+            serde_json::from_slice(&feed_bytes).with_context(|| format!("parsing {feed_name}"))?;
         let current_sv = SemVer::parse(&self.config.current_version)?;
         let target_sv = SemVer::parse(&feed.version)?;
         let min_sv = SemVer::parse(&feed.min_version)?;
