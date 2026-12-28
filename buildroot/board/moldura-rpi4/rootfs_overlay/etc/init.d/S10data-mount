@@ -6,7 +6,9 @@ RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
 BOOT_DIR="${MOLDURA_BOOT_DIR:-/boot}"
 DISK_LIB="${MOLDURA_DISK_LIB:-/usr/lib/moldura/disk.sh}"
 CLOCK_LIB="${MOLDURA_CLOCK_LIB:-/usr/lib/moldura/clock.sh}"
-CLOCK_SAVE_SECS=900
+CLOCK_SAVE_SECS="${MOLDURA_CLOCK_SAVE_SECS:-86400}"
+case "$CLOCK_SAVE_SECS" in ''|*[!0-9]*|0) CLOCK_SAVE_SECS=86400 ;; esac
+CLOCK_PIDFILE="${RUN_DIR}/clock-saver.pid"
 
 if [ -r "$DISK_LIB" ]; then
 	# shellcheck source=/dev/null
@@ -21,12 +23,16 @@ clock_file() {
 	printf '%s/.clock\n' "$DATA_DIR"
 }
 
-# No RTC: periodically record wall-clock time so the next boot can resume
-# from it (see moldura_clock_restore). Runs only while /data is mounted rw.
+# No RTC: periodically record wall-clock time (at most once per CLOCK_SAVE_SECS,
+# default 24 h) so offline boots stay roughly current without churning flash.
+# Online boots also save once after initial NTP sync when stale (network-up),
+# and clean shutdowns save in stop().
 clock_saver_loop() {
+	echo $$ > "$CLOCK_PIDFILE"
+	trap 'rm -f "$CLOCK_PIDFILE"; exit 0' INT TERM
 	while sleep "$CLOCK_SAVE_SECS"; do
 		mountpoint -q "$DATA_DIR" 2>/dev/null || continue
-		moldura_clock_save "$(clock_file)" || true
+		moldura_clock_save "$(clock_file)" "$CLOCK_SAVE_SECS" || true
 	done
 }
 
@@ -266,7 +272,9 @@ start() {
 	if [ "$status" = "ok" ]; then
 		setup_data_dirs
 		if command -v moldura_clock_save >/dev/null 2>&1; then
-			clock_saver_loop </dev/null >/dev/null 2>&1 &
+			if [ ! -f "$CLOCK_PIDFILE" ] || ! kill -0 "$(cat "$CLOCK_PIDFILE" 2>/dev/null)" 2>/dev/null; then
+				clock_saver_loop </dev/null >/dev/null 2>&1 &
+			fi
 		fi
 		if [ ! -f "${DATA_DIR}/.grown" ]; then
 			grow_data_partition "$DEV" "$DATA_DIR" >/tmp/data-grow.log 2>&1 &
@@ -275,6 +283,10 @@ start() {
 }
 
 stop() {
+	if [ -f "$CLOCK_PIDFILE" ]; then
+		kill "$(cat "$CLOCK_PIDFILE" 2>/dev/null)" 2>/dev/null || true
+		rm -f "$CLOCK_PIDFILE"
+	fi
 	if mountpoint -q "$DATA_DIR" 2>/dev/null; then
 		if command -v moldura_clock_save >/dev/null 2>&1; then
 			moldura_clock_save "$(clock_file)" || true

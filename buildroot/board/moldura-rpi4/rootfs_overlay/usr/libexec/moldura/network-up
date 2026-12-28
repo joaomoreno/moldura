@@ -2,6 +2,8 @@
 set -u
 
 CONF_LIB="/usr/lib/moldura/conf.sh"
+CLOCK_LIB="${MOLDURA_CLOCK_LIB:-/usr/lib/moldura/clock.sh}"
+CLOCK_SAVE_SECS="${MOLDURA_CLOCK_SAVE_SECS:-86400}"
 RUN_DIR="${MOLDURA_RUN_DIR:-/run/moldura}"
 BOOT_DIR="${MOLDURA_BOOT_DIR:-/boot}"
 DATA_DIR="${MOLDURA_DATA_DIR:-/data}"
@@ -11,6 +13,10 @@ AP_TIMEOUT_SECS="${MOLDURA_AP_TIMEOUT_SECS:-120}"
 if [ -r "$CONF_LIB" ]; then
 	# shellcheck disable=SC1090
 	. "$CONF_LIB"
+fi
+if [ -r "$CLOCK_LIB" ]; then
+	# shellcheck source=/dev/null
+	. "$CLOCK_LIB"
 fi
 
 json_escape() {
@@ -44,13 +50,23 @@ get_iface_ip() {
 	ip -4 -o addr show dev "$_if" 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }'
 }
 
+save_clock_after_ntp() {
+	if command -v moldura_clock_save >/dev/null 2>&1 && mountpoint -q "$DATA_DIR" 2>/dev/null; then
+		moldura_clock_save "${DATA_DIR}/.clock" "$CLOCK_SAVE_SECS" || true
+	fi
+}
+
 start_ntp_sync() {
 	(
 		if command -v chronyc >/dev/null 2>&1; then
-			chronyc waitsync 30 >/dev/null 2>&1 && : > "${RUN_DIR}/time-synced"
+			if chronyc waitsync 30 >/dev/null 2>&1; then
+				: > "${RUN_DIR}/time-synced"
+				save_clock_after_ntp
+			fi
 		elif command -v ntpd >/dev/null 2>&1; then
 			if ntpd -n -q -p pool.ntp.org >/dev/null 2>&1; then
 				: > "${RUN_DIR}/time-synced"
+				save_clock_after_ntp
 			fi
 			ntpd -p pool.ntp.org >/dev/null 2>&1 || true
 		fi

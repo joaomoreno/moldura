@@ -37,7 +37,7 @@ Inside `MOLDURA_DATA_DIR`. **Single writer: `moldura-web`**, except `display.jso
 - `wifi.conf`: Wi-Fi credentials from the web setup flow (`020`). `/boot/wifi.conf` overrides it.
 - `.session-key`: HMAC key for PIN sessions (`021`).
 - `update/`: OTA spool (`downloaded/`, `pending/`) and `status.json` (`019`). In-progress downloads resume from `.tmp/update-<version>.mup.part`.
-- `.clock`: root-owned marker whose mtime is the last known wall-clock time (no RTC); restored at boot and refreshed every 15 min by `S10data-mount` (`022`).
+- `.clock`: root-owned marker whose mtime is the last known wall-clock time (no RTC); restored at boot and refreshed on NTP sync (if stale by ≥ 24 h), at most daily by `S10data-mount`, and on clean shutdown (`022`).
 
 Inside `MOLDURA_RUN_DIR` (tmpfs):
 - `display.json`: `{ "width": u32, "height": u32, "rotation_deg": u16 }`, written by `moldura-display`.

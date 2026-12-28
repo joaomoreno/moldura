@@ -152,9 +152,26 @@ check_eq "clock save never moves backwards" "$(stat -c %Y "$WORK/clock2")" "1700
 (
     # shellcheck source=/dev/null
     . "${OVERLAY}/usr/lib/moldura/clock.sh"
-    moldura_clock_save "$WORK/clock2"
+    # shellcheck disable=SC2317,SC2329
+    date() { printf '1700003600\n'; }
+    moldura_clock_save "$WORK/clock2" 86400
 )
-check "clock save records a newer time" test "$(stat -c %Y "$WORK/clock2")" -gt 1700000000
+check_eq "clock save skips flash write within min_advance_secs" "$(stat -c %Y "$WORK/clock2")" "1700000000"
+(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/clock.sh"
+    # shellcheck disable=SC2317,SC2329
+    date() { printf '1700086400\n'; }
+    moldura_clock_save "$WORK/clock2" 86400
+)
+check "clock save writes once min_advance_secs elapsed" test "$(stat -c %Y "$WORK/clock2")" -gt 1700000000
+rm -f "$WORK/clock3"
+(
+    # shellcheck source=/dev/null
+    . "${OVERLAY}/usr/lib/moldura/clock.sh"
+    moldura_clock_save "$WORK/clock3" 86400
+)
+check "clock save creates missing marker even with min_advance_secs" test -f "$WORK/clock3"
 check "e2fsck.conf tolerates the missing RTC" grep -q 'broken_system_clock = 1' "${OVERLAY}/etc/e2fsck.conf"
 
 # --- under-voltage monitor ------------------------------------------------
