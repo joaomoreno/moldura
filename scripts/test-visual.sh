@@ -82,18 +82,51 @@ wait_for_http() {
     return 1
 }
 
-snapshot_x11() {
+wait_for_x11_check() {
     local dest="$1"
-    local delay="${2:-0.6}"
-    sleep "$delay"
-    ffmpeg -y -v error -f x11grab -draw_mouse 0 -video_size 800x480 -i "$DISP" -frames:v 1 "$dest"
+    shift
+    local tries=30
+    local out=""
+    while [ "$tries" -gt 0 ]; do
+        if ffmpeg -y -v error -f x11grab -draw_mouse 0 -video_size 800x480 -i "$DISP" -frames:v 1 "$dest" 2>/dev/null; then
+            if out="$(python3 "$REPO_ROOT/tests/visual/check_png.py" "$@" 2>&1)"; then
+                echo "$out"
+                return 0
+            fi
+        fi
+        sleep 0.2
+        tries=$((tries - 1))
+    done
+    echo "$out" >&2
+    if [ -f "$TMP_ROOT/display.log" ]; then
+        echo "=== display.log ===" >&2
+        cat "$TMP_ROOT/display.log" >&2 || true
+    fi
+    return 1
 }
 
-snapshot_live() {
+wait_for_live_check() {
     local dest="$1"
-    local delay="${2:-0.6}"
-    sleep "$delay"
-    cp "$LIVE_SHOT" "$dest"
+    shift
+    local tries=50
+    local out=""
+    while [ "$tries" -gt 0 ]; do
+        if [ -s "$LIVE_SHOT" ]; then
+            cp "$LIVE_SHOT" "$dest"
+            if out="$(python3 "$REPO_ROOT/tests/visual/check_png.py" "$@" 2>&1)"; then
+                echo "$out"
+                return 0
+            fi
+        fi
+        sleep 0.1
+        tries=$((tries - 1))
+    done
+    echo "$out" >&2
+    if [ -f "$TMP_ROOT/display.log" ]; then
+        echo "=== display.log ===" >&2
+        cat "$TMP_ROOT/display.log" >&2 || true
+    fi
+    return 1
 }
 
 echo "==> Building moldura-web and moldura-display..."
@@ -130,8 +163,8 @@ MOLDURA_SCREENSHOT_PATH="$LIVE_SHOT" \
 DISPLAY_PID="$!"
 
 wait_for_file "$LIVE_SHOT"
-snapshot_live "$DISPLAY_SHOTS/01-empty-state.png" 0.8
-python3 "$REPO_ROOT/tests/visual/check_png.py" center-non-black "$DISPLAY_SHOTS/01-empty-state.png"
+wait_for_live_check "$DISPLAY_SHOTS/01-empty-state.png" \
+    center-non-black "$DISPLAY_SHOTS/01-empty-state.png"
 
 WEB_PORT="${MOLDURA_VISUAL_PORT:-18080}"
 PIN_PORT="${MOLDURA_VISUAL_PIN_PORT:-18081}"
@@ -148,41 +181,45 @@ WEB_PID="$!"
 wait_for_http "$WEB_URL/api/status"
 
 echo "==> Testing landscape letterbox..."
+rm -f "$LIVE_SHOT"
 curl -sf -F "files[]=@$FIXTURE_DIR/landscape.jpg" "$WEB_URL/api/photos" >/dev/null
-snapshot_live "$DISPLAY_SHOTS/02-letterbox-landscape.png" 1.0
-python3 "$REPO_ROOT/tests/visual/check_png.py" letterbox-landscape "$DISPLAY_SHOTS/02-letterbox-landscape.png"
+wait_for_live_check "$DISPLAY_SHOTS/02-letterbox-landscape.png" \
+    letterbox-landscape "$DISPLAY_SHOTS/02-letterbox-landscape.png"
 
 echo "==> Testing portrait pillarbox..."
 # Delete landscape photo first so portrait is the active photo.
 photo_id="$(curl -sf "$WEB_URL/api/photos" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
+rm -f "$LIVE_SHOT"
 curl -sf -X DELETE "$WEB_URL/api/photos/$photo_id" >/dev/null
 curl -sf -F "files[]=@$FIXTURE_DIR/portrait.jpg" "$WEB_URL/api/photos" >/dev/null
-snapshot_live "$DISPLAY_SHOTS/03-letterbox-portrait.png" 1.0
-python3 "$REPO_ROOT/tests/visual/check_png.py" letterbox-portrait "$DISPLAY_SHOTS/03-letterbox-portrait.png"
+wait_for_live_check "$DISPLAY_SHOTS/03-letterbox-portrait.png" \
+    letterbox-portrait "$DISPLAY_SHOTS/03-letterbox-portrait.png"
 
 echo "==> Testing gallery grid (G key)..."
 curl -sf -F "files[]=@$FIXTURE_DIR/landscape.jpg" "$WEB_URL/api/photos" >/dev/null
 sleep 0.6
 python3 "$REPO_ROOT/tests/visual/x11_helper.py" key g
-snapshot_live "$DISPLAY_SHOTS/06-gallery-grid.png" 0.6
-python3 "$REPO_ROOT/tests/visual/check_png.py" non-black "$DISPLAY_SHOTS/06-gallery-grid.png"
+sleep 0.6
+wait_for_live_check "$DISPLAY_SHOTS/06-gallery-grid.png" \
+    non-black "$DISPLAY_SHOTS/06-gallery-grid.png"
 # Return to slideshow.
 python3 "$REPO_ROOT/tests/visual/x11_helper.py" key g
 sleep 0.4
 
 echo "==> Testing night dimming..."
+rm -f "$LIVE_SHOT"
 curl -sf -X PUT -H "Content-Type: application/json" \
     -d '{"brightness_pct":25}' \
     "$WEB_URL/api/config" >/dev/null
-snapshot_live "$DISPLAY_SHOTS/07-night-dimmed.png" 1.2
-python3 "$REPO_ROOT/tests/visual/check_png.py" dimmed \
-    "$DISPLAY_SHOTS/03-letterbox-portrait.png" "$DISPLAY_SHOTS/07-night-dimmed.png"
+wait_for_live_check "$DISPLAY_SHOTS/07-night-dimmed.png" \
+    dimmed "$DISPLAY_SHOTS/03-letterbox-portrait.png" "$DISPLAY_SHOTS/07-night-dimmed.png"
 
 echo "==> Testing status overlay (unconfigured network + readonly data)..."
+rm -f "$LIVE_SHOT"
 printf '{"state":"unconfigured","hostname":"moldura"}\n' > "$RUN_DIR/network.json"
 printf 'readonly\n' > "$RUN_DIR/data-status"
-snapshot_live "$DISPLAY_SHOTS/08-status-overlay.png" 0.8
-python3 "$REPO_ROOT/tests/visual/check_png.py" banner "$DISPLAY_SHOTS/08-status-overlay.png"
+wait_for_live_check "$DISPLAY_SHOTS/08-status-overlay.png" \
+    banner "$DISPLAY_SHOTS/08-status-overlay.png"
 
 echo "==> Testing screen-off (0% night brightness) and tap-to-wake..."
 touch "$RUN_DIR/time-synced"
@@ -198,12 +235,13 @@ print(s, e)
 curl -sf -X PUT -H "Content-Type: application/json" \
     -d "{\"brightness_pct\":100,\"night_dim\":{\"enabled\":true,\"start_hhmm\":\"$win_start\",\"end_hhmm\":\"$win_end\",\"brightness_pct\":0},\"timezone\":\"UTC\"}" \
     "$WEB_URL/api/config" >/dev/null
-snapshot_x11 "$DISPLAY_SHOTS/09-screen-off.png" 2.0
-python3 "$REPO_ROOT/tests/visual/check_png.py" black "$DISPLAY_SHOTS/09-screen-off.png"
+wait_for_x11_check "$DISPLAY_SHOTS/09-screen-off.png" \
+    black "$DISPLAY_SHOTS/09-screen-off.png"
 
+rm -f "$LIVE_SHOT"
 python3 "$REPO_ROOT/tests/visual/x11_helper.py" tap 400 240
-snapshot_live "$DISPLAY_SHOTS/09-screen-woken.png" 0.6
-python3 "$REPO_ROOT/tests/visual/check_png.py" non-black "$DISPLAY_SHOTS/09-screen-woken.png"
+wait_for_live_check "$DISPLAY_SHOTS/09-screen-woken.png" \
+    non-black "$DISPLAY_SHOTS/09-screen-woken.png"
 
 echo "==> Stopping moldura-display and resetting state for Playwright web E2E..."
 kill "$DISPLAY_PID" 2>/dev/null || true

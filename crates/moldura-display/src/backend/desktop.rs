@@ -15,7 +15,7 @@ use glutin::surface::{GlSurface, Surface, SurfaceAttributesBuilder, SwapInterval
 use glutin_winit::DisplayBuilder;
 use moldura_core::DisplayInfo;
 use raw_window_handle::HasWindowHandle;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 use winit::application::ApplicationHandler;
 use winit::dpi::PhysicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
@@ -314,7 +314,6 @@ pub struct DesktopBackend {
     input: DesktopInputState,
     display_power_on: bool,
     redraw_requested: bool,
-    screenshot_path: Option<std::path::PathBuf>,
 }
 
 impl DesktopBackend {
@@ -386,8 +385,6 @@ impl DesktopBackend {
             debug!("unable to enable vsync swap interval: {err}");
         }
 
-        let screenshot_path = std::env::var_os("MOLDURA_SCREENSHOT_PATH").map(Into::into);
-
         info!(
             width = actual_w,
             height = actual_h,
@@ -403,7 +400,6 @@ impl DesktopBackend {
             input: DesktopInputState::new(actual_w, actual_h),
             display_power_on: true,
             redraw_requested: true,
-            screenshot_path,
         })
     }
 
@@ -459,14 +455,22 @@ impl DesktopBackend {
         Ok((w, h, top_down))
     }
 
-    /// Captures the current framebuffer and writes it as an uncompressed RGBA PNG.
+    /// Captures the current framebuffer and writes it atomically as an uncompressed RGBA PNG.
     pub fn save_screenshot(&self, path: &Path) -> Result<()> {
         let (w, h, rgba) = self.read_pixels_rgba()?;
         let png_bytes = encode_uncompressed_png(w, h, &rgba);
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, png_bytes)?;
+        let tmp_name = format!(
+            ".{}.tmp",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("screenshot.png")
+        );
+        let tmp_path = path.with_file_name(tmp_name);
+        std::fs::write(&tmp_path, png_bytes)?;
+        std::fs::rename(&tmp_path, path)?;
         Ok(())
     }
 }
@@ -509,11 +513,6 @@ impl DisplayBackend for DesktopBackend {
             unsafe {
                 gl.clear_color(0.0, 0.0, 0.0, 1.0);
                 gl.clear(glow::COLOR_BUFFER_BIT);
-            }
-        }
-        if let Some(path) = self.screenshot_path.as_deref() {
-            if let Err(err) = self.save_screenshot(path) {
-                warn!(path = %path.display(), error = %err, "failed to save desktop screenshot");
             }
         }
         self.gl_surface
@@ -619,23 +618,43 @@ fn write_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
 
 fn adler32(data: &[u8]) -> u32 {
     const MOD_ADLER: u32 = 65521;
+    // Largest n such that 255 * n * (n + 1) / 2 + (n + 1) * (MOD_ADLER - 1) <= 2^32 - 1.
+    const NMAX: usize = 5552;
     let mut a: u32 = 1;
     let mut b: u32 = 0;
-    for &byte in data {
-        a = (a + u32::from(byte)) % MOD_ADLER;
-        b = (b + a) % MOD_ADLER;
+    for chunk in data.chunks(NMAX) {
+        for &byte in chunk {
+            a += u32::from(byte);
+            b += a;
+        }
+        a %= MOD_ADLER;
+        b %= MOD_ADLER;
     }
     (b << 16) | a
 }
 
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
 fn crc32(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
+        let idx = ((crc ^ u32::from(byte)) & 0xFF) as usize;
+        crc = (crc >> 8) ^ CRC32_TABLE[idx];
     }
     !crc
 }
@@ -811,5 +830,11 @@ mod tests {
         assert_eq!(&png[12..16], b"IHDR");
         assert!(png.windows(4).any(|w| w == b"IDAT"));
         assert!(png.ends_with(b"IEND\xAE\x42\x60\x82"));
+    }
+
+    #[test]
+    fn checksums_match_standard_vectors() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
     }
 }
