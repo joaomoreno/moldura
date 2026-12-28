@@ -7,7 +7,7 @@
 MOLDURA_VERSION = 0.1.0
 MOLDURA_SITE = $(BR2_EXTERNAL_MOLDURA_PATH)/..
 MOLDURA_SITE_METHOD = local
-MOLDURA_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/output --exclude=/buildroot-src --exclude=/target --exclude=/test-artifacts --exclude=/tests/visual/node_modules
+MOLDURA_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/output --exclude=/buildroot-src --exclude=/target --exclude=/test-artifacts --exclude=/tests/visual/node_modules --exclude=/.br-* --exclude=/dist
 MOLDURA_LICENSE = MIT
 MOLDURA_LICENSE_FILES = LICENSE
 

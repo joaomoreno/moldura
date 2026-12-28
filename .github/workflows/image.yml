@@ -216,7 +216,7 @@ jobs:
           if [ -d "${LEGAL_OUT}/legal-info" ]; then
             tar -czf "dist/moldura-${VERSION}-rpi4-legal-info.tar.gz" \
               -C "${LEGAL_OUT}/legal-info" \
-              README buildroot.config manifest.csv licenses.txt licenses
+              README buildroot.config manifest.csv licenses
             if [ -d "${LEGAL_OUT}/legal-info/sources" ]; then
               tar -cf "dist/moldura-${VERSION}-rpi4-sources.tar" \
                 -C "${LEGAL_OUT}/legal-info" \
