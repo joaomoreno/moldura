@@ -88,7 +88,12 @@ export function initWifi({ showToast }) {
 
     const count = currentNetworks.length;
     const countrySuffix = data.country ? ` (${data.country})` : "";
-    const connectedSsid = data.connected_ssid || (data.state === "connected" ? data.ssid : null);
+    const hasConnectedSsidField = Object.prototype.hasOwnProperty.call(data, "connected_ssid");
+    const connectedSsid = hasConnectedSsidField
+      ? data.connected_ssid || null
+      : data.state === "connected"
+        ? data.ssid || null
+        : null;
 
     if (connectedSsid) {
       const netCountText = count === 1 ? "1 network configured" : `${count} networks configured`;

@@ -358,6 +358,7 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
           .evaluateAll((els) => els.map((el) => el.dataset.ssid))
       )
       .toEqual(["ParentsWiFi", "HomeWiFi"]);
+    await expect(page.locator("#wifi-current-info")).toHaveText("2 networks configured (US).");
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
     ).toBe(true);
