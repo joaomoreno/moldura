@@ -629,16 +629,31 @@ impl UpdateClient {
     pub async fn status(&self) -> UpdateStatusResponse {
         let disk = Self::load_persisted_status(&self.paths);
         let mut guard = self.state.write().await;
-        // Prefer disk state if an external privileged process transitioned to
-        // Installing/Rebooting/Trial/Committed/RolledBack.
-        if matches!(
-            disk.state,
-            UpdateState::Installing
-                | UpdateState::Rebooting
-                | UpdateState::Trial
-                | UpdateState::Committed
-                | UpdateState::RolledBack
-        ) && !guard.state.is_busy()
+        // Prefer disk state when an external privileged process (`moldura-update`
+        // or `S90moldura-commit`) owns or transitioned the update lifecycle.
+        let handed_off_to_updater = matches!(
+            guard.state,
+            UpdateState::Installing | UpdateState::Rebooting
+        );
+        if (handed_off_to_updater
+            && matches!(
+                disk.state,
+                UpdateState::Installing
+                    | UpdateState::Rebooting
+                    | UpdateState::Trial
+                    | UpdateState::Committed
+                    | UpdateState::RolledBack
+                    | UpdateState::Failed
+            ))
+            || (!guard.state.is_busy()
+                && matches!(
+                    disk.state,
+                    UpdateState::Installing
+                        | UpdateState::Rebooting
+                        | UpdateState::Trial
+                        | UpdateState::Committed
+                        | UpdateState::RolledBack
+                ))
         {
             *guard = disk;
         } else if guard.rolled_back_version.is_none() && disk.rolled_back_version.is_some() {
@@ -1570,6 +1585,47 @@ mod tests {
         assert_eq!(client.status().await.state, UpdateState::Idle);
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn status_refreshes_from_disk_while_handed_off_to_updater() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = test_signing_key();
+        let client = setup_client(&tmp, &key, "http://127.0.0.1:9");
+
+        // Simulate stage_pending_install() handing off to S30moldura-updater.
+        client
+            .update_and_persist(|s| {
+                s.state = UpdateState::Installing;
+                s.progress_pct = 0;
+                s.message = Some("Installing update to inactive slot…".to_owned());
+            })
+            .await
+            .unwrap();
+
+        // External moldura-update writes progress to status.json.
+        fs::write(
+            client.update_status_file(),
+            r#"{"state":"installing","progress_pct":55,"message":"Writing rootfs to slot B…"}"#,
+        )
+        .unwrap();
+        let st = client.status().await;
+        assert_eq!(st.state, UpdateState::Installing);
+        assert_eq!(st.progress_pct, 55);
+        assert_eq!(st.message.as_deref(), Some("Writing rootfs to slot B…"));
+
+        // External moldura-update writes failure to status.json.
+        fs::write(
+            client.update_status_file(),
+            r#"{"state":"failed","progress_pct":0,"message":"Update signature invalid","last_error":"Ed25519 verification failed"}"#,
+        )
+        .unwrap();
+        let st = client.status().await;
+        assert_eq!(st.state, UpdateState::Failed);
+        assert_eq!(
+            st.last_error.as_deref(),
+            Some("Ed25519 verification failed")
+        );
     }
 
     #[test]
