@@ -217,10 +217,6 @@ jobs:
             tar -czf "dist/moldura-${VERSION}-rpi4-legal-info.tar.gz" \
               -C "${LEGAL_OUT}/legal-info" \
               README buildroot.config manifest.csv licenses
-            if [ -d "${LEGAL_OUT}/legal-info/sources" ]; then
-              tar -cf - -C "${LEGAL_OUT}/legal-info" sources \
-                | split -b 1500m -d - "dist/moldura-${VERSION}-rpi4-sources.tar.part"
-            fi
           fi
           rm -rf "${LEGAL_OUT}"
           (cd dist && sha256sum ./* | sed 's| \./| |' > SHA256SUMS)
