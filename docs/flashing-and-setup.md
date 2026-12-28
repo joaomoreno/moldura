@@ -177,7 +177,7 @@ For fastest boot on Raspberry Pi 4, configure the bootloader EEPROM to skip unne
 ## 7a. Hardware Checklist
 
 - **Power supply:** use the official 5.1 V / 3 A USB-C supply. Under-voltage causes throttling and SD card corruption; the frame watches the firmware's under-voltage flag and shows a warning banner in the web UI (`undervoltage_detected` in `GET /api/status`).
-- **Storage:** a high-endurance microSD card or a USB SSD/stick (USB boot needs `BOOT_ORDER` above).
+- **Storage:** a high-endurance microSD card or a USB SSD/stick (USB boot needs `BOOT_ORDER` above). For USB boot, prefer one of the black **USB 2.0** ports—the Pi 4's USB 3.0 controller can be finicky on cold boot with some sticks and adapters (causing intermittent `FAT read failed` bootloader errors or mid-boot black screens), and USB 2.0 has no practical downside for Moldura.
 - **Cooling:** a heatsink or ventilated case; the Pi throttles at 80 °C inside closed frames.
 - **Clock:** the Pi has no RTC. The frame restores its last known time from `/data/.clock` at boot and syncs via NTP when online; night dimming waits for a real NTP sync.
 - **Serial console (bring-up):** a 3.3 V USB-UART adapter on GPIO14/15 (pins 8/10) gives a login shell at 115200 baud.
