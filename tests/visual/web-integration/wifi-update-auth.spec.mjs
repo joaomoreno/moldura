@@ -21,12 +21,42 @@ test("feature detection hides wifi, update, export, and lock button when endpoin
   await expect(page.locator("#export-section")).toBeHidden();
 });
 
-test("Wi-Fi scan, validation, and save flow", async ({ page }) => {
-  let savedWifi = null;
+test("Wi-Fi multi-network scan, add, update, reorder, country, and remove flow", async ({
+  page,
+}) => {
+  const savedOps = [];
+  const bootNetworks = [{ ssid: "BootOffice", source: "boot", has_psk: true, connected: false }];
+  let dataNetworks = [];
+  let country = "US";
+  let netState = "setup_ap";
+  let connectedSsid = null;
+
+  function buildWifiPayload() {
+    const networks = [
+      ...bootNetworks.map((n) => ({ ...n, connected: connectedSsid === n.ssid })),
+      ...dataNetworks.map((n) => ({
+        ssid: n.ssid,
+        source: "data",
+        has_psk: Boolean(n.psk),
+        connected: connectedSsid === n.ssid,
+      })),
+    ];
+    return {
+      state: netState,
+      source: bootNetworks.length > 0 ? "boot" : dataNetworks.length > 0 ? "data" : "none",
+      ssid: connectedSsid || (networks[0] ? networks[0].ssid : null),
+      connected_ssid: connectedSsid,
+      country,
+      networks,
+    };
+  }
+
   await setupMockApi(page, {
-    wifi: { state: "unconfigured", ssid: "", country: "US", source: "data" },
-    onWifi: async (route, state) => {
+    wifi: buildWifiPayload(),
+    onWifi: async (route) => {
       const url = new URL(route.request().url());
+      const method = route.request().method();
+
       if (url.pathname === "/api/wifi/scan") {
         return route.fulfill({
           status: 200,
@@ -37,24 +67,68 @@ test("Wi-Fi scan, validation, and save flow", async ({ page }) => {
           ]),
         });
       }
-      if (route.request().method() === "PUT") {
-        savedWifi = JSON.parse(route.request().postData() || "{}");
-        state.wifi = {
-          state: "connected",
-          ssid: savedWifi.ssid,
-          country: savedWifi.country,
-          source: "data",
-        };
+
+      if (url.pathname === "/api/wifi/networks" && method === "POST") {
+        const body = JSON.parse(route.request().postData() || "{}");
+        savedOps.push({ op: "add", body });
+        if (body.country) country = body.country;
+        const existing = dataNetworks.find((n) => n.ssid === body.ssid);
+        if (existing) {
+          existing.psk = body.psk;
+        } else {
+          dataNetworks.push({ ssid: body.ssid, psk: body.psk });
+        }
+        netState = "connected";
+        connectedSsid = "HomeFiber";
         return route.fulfill({
           status: 200,
           contentType: "application/json",
-          body: JSON.stringify(state.wifi),
+          body: JSON.stringify(buildWifiPayload()),
         });
       }
+
+      if (url.pathname === "/api/wifi/networks" && method === "DELETE") {
+        const ssid = url.searchParams.get("ssid");
+        savedOps.push({ op: "delete", ssid });
+        dataNetworks = dataNetworks.filter((n) => n.ssid !== ssid);
+        if (connectedSsid === ssid) {
+          connectedSsid = null;
+          netState = "connecting";
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(buildWifiPayload()),
+        });
+      }
+
+      if (url.pathname === "/api/wifi/networks/order" && method === "PUT") {
+        const body = JSON.parse(route.request().postData() || "{}");
+        savedOps.push({ op: "order", ssids: body.ssids });
+        const bySsid = new Map(dataNetworks.map((n) => [n.ssid, n]));
+        dataNetworks = body.ssids.map((s) => bySsid.get(s)).filter(Boolean);
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(buildWifiPayload()),
+        });
+      }
+
+      if (url.pathname === "/api/wifi/country" && method === "PUT") {
+        const body = JSON.parse(route.request().postData() || "{}");
+        savedOps.push({ op: "country", country: body.country });
+        country = body.country;
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(buildWifiPayload()),
+        });
+      }
+
       return route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify(state.wifi),
+        body: JSON.stringify(buildWifiPayload()),
       });
     },
   });
@@ -63,6 +137,13 @@ test("Wi-Fi scan, validation, and save flow", async ({ page }) => {
   await page.locator('.tab[data-tab="system"]').click();
   await expect(page.locator("#wifi-section")).toBeVisible();
 
+  // Read-only boot network is listed without a Remove button.
+  await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(1);
+  const bootItem = page.locator('#wifi-saved-list .wifi-saved-item[data-ssid="BootOffice"]');
+  await expect(bootItem).toContainText("boot");
+  await expect(bootItem.locator(".wifi-remove-btn")).toHaveCount(0);
+
+  // Scan networks and pick HomeFiber.
   await page.locator("#wifi-scan-btn").click();
   await expect(page.locator("#wifi-scan-list .wifi-scan-item")).toHaveCount(2);
   await page.locator("#wifi-scan-list .wifi-scan-item").first().click();
@@ -73,19 +154,80 @@ test("Wi-Fi scan, validation, and save flow", async ({ page }) => {
   await page.locator("#wifi-psk-toggle").click();
   await expect(page.locator("#wifi-psk")).toHaveAttribute("type", "text");
 
+  // Short password shows validation error.
+  await page.locator("#wifi-psk").fill("short");
+  await page.locator("#wifi-save-btn").click();
+  await expect(page.locator("#wifi-error")).toContainText("8–63");
+
   // Invalid country shows error.
+  await page.locator("#wifi-psk").fill("supersecret");
   await page.locator("#wifi-country").fill("1");
   await page.locator("#wifi-save-btn").click();
   await expect(page.locator("#wifi-error")).toContainText("2 letters");
 
-  // Valid submit uppercases country and saves.
-  await page.locator("#wifi-psk").fill("supersecret");
+  // Valid submit uppercases country and adds HomeFiber.
   await page.locator("#wifi-country").fill("pt");
   await page.locator("#wifi-save-btn").click();
 
   await expect(page.locator("#toast")).toHaveText("Wi-Fi settings saved; connecting…");
   await expect(page.locator("#wifi-state-badge")).toHaveText("connected");
-  expect(savedWifi).toEqual({ ssid: "HomeFiber", psk: "supersecret", country: "PT" });
+  await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(2);
+  await expect(page.locator("#wifi-ssid")).toHaveValue("");
+
+  // Add second saved network (open GuestNet).
+  await page.locator("#wifi-ssid").fill("GuestNet");
+  await page.locator("#wifi-psk").fill("");
+  await expect(page.locator("#wifi-save-btn")).toHaveText("Add Network");
+  await page.locator("#wifi-save-btn").click();
+
+  await expect(page.locator("#toast")).toHaveText('Added Wi-Fi network "GuestNet"');
+  await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(3);
+  // Scan list now marks both as Saved.
+  await expect(page.locator("#wifi-scan-list .wifi-scan-item").first()).toContainText("Saved");
+
+  // Reorder: move GuestNet up above HomeFiber.
+  const guestItem = page.locator('#wifi-saved-list .wifi-saved-item[data-ssid="GuestNet"]');
+  await guestItem.locator(".wifi-move-up").click();
+  await expect(page.locator("#toast")).toHaveText("Wi-Fi priority updated");
+  const orderedSsids = await page
+    .locator("#wifi-saved-list .wifi-saved-item")
+    .evaluateAll((els) => els.map((el) => el.dataset.ssid));
+  expect(orderedSsids).toEqual(["BootOffice", "GuestNet", "HomeFiber"]);
+
+  // Typing existing saved SSID switches submit button to Update Password.
+  await page.locator("#wifi-ssid").fill("HomeFiber");
+  await expect(page.locator("#wifi-save-btn")).toHaveText("Update Password");
+  await page.locator("#wifi-psk").fill("newpassword99");
+  await page.locator("#wifi-save-btn").click();
+  await expect(page.locator("#toast")).toHaveText('Updated password for "HomeFiber"');
+  await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(3);
+
+  // Update country code independently.
+  await page.locator("#wifi-country").fill("gb");
+  await page.locator("#wifi-country-save-btn").click();
+  await expect(page.locator("#toast")).toHaveText("Wi-Fi country set to GB");
+
+  // Removing a non-connected saved network removes immediately.
+  await page
+    .locator('#wifi-saved-list .wifi-saved-item[data-ssid="GuestNet"] .wifi-remove-btn')
+    .click();
+  await expect(page.locator("#toast")).toHaveText('Removed "GuestNet"');
+  await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(2);
+
+  // Removing the currently connected network asks for inline confirmation.
+  const homeItem = page.locator('#wifi-saved-list .wifi-saved-item[data-ssid="HomeFiber"]');
+  await homeItem.locator(".wifi-remove-btn").click();
+  await expect(homeItem.locator(".wifi-remove-confirm")).toBeVisible();
+  await homeItem.locator(".wifi-remove-confirm").click();
+  await expect(page.locator("#toast")).toHaveText('Removed "HomeFiber"');
+  await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(1);
+
+  expect(savedOps[0]).toEqual({
+    op: "add",
+    body: { ssid: "HomeFiber", psk: "supersecret", country: "PT" },
+  });
+  expect(savedOps[2]).toEqual({ op: "order", ssids: ["GuestNet", "HomeFiber"] });
+  expect(savedOps[4]).toEqual({ op: "country", country: "GB" });
 });
 
 test("OTA update check, progress polling, rolled_back error, and manual bundle validation", async ({
@@ -240,7 +382,18 @@ test("responsive layout has no horizontal overflow on mobile and desktop across 
     const page = await context.newPage();
     try {
       const mock = await setupMockApi(page, {
-        wifi: { state: "connected", ssid: "HomeNet", country: "US", source: "data" },
+        wifi: {
+          state: "connected",
+          ssid: "HomeNet",
+          connected_ssid: "HomeNet",
+          country: "US",
+          source: "boot",
+          networks: [
+            { ssid: "BootProvisionedVeryLongNetworkName", source: "boot", has_psk: true, connected: false },
+            { ssid: "HomeNet", source: "data", has_psk: true, connected: true },
+            { ssid: "VacationCabinGuestWiFi", source: "data", has_psk: false, connected: false },
+          ],
+        },
         update: { state: "idle", current_version: "0.1.1", slot: "A" },
         exportAvailable: true,
       });

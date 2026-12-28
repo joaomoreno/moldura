@@ -227,12 +227,26 @@
               <span id="wifi-state-badge" class="badge"></span>
             </div>
             <p class="muted" id="wifi-current-info"></p>
-            <p class="field-hint">Note: a <code>wifi.conf</code> file on the boot partition overrides this setting.</p>
+            <p class="field-hint">
+              Moldura connects automatically to the highest-priority network in range.
+              Networks in <code>/boot/wifi.conf</code> take precedence and are read-only here.
+            </p>
 
-            <div class="row-actions">
-              <button id="wifi-scan-btn" type="button" class="btn btn-secondary">Scan Networks</button>
+            <div class="stack-sm">
+              <span class="field-label">Saved Networks</span>
+              <p id="wifi-saved-empty" class="muted">No Wi-Fi networks configured yet.</p>
+              <ul id="wifi-saved-list" class="wifi-saved-list hidden" aria-label="Saved Wi-Fi networks"></ul>
             </div>
-            <ul id="wifi-scan-list" class="wifi-scan-list hidden"></ul>
+
+            <div class="divider"></div>
+
+            <div class="stack-sm">
+              <div class="card-header">
+                <span class="field-label">Add or Update Network</span>
+                <button id="wifi-scan-btn" type="button" class="btn btn-secondary btn-sm">Scan Networks</button>
+              </div>
+              <ul id="wifi-scan-list" class="wifi-scan-list hidden"></ul>
+            </div>
 
             <form id="wifi-form" class="stack" novalidate>
               <div class="field">
@@ -245,10 +259,14 @@
                   <input id="wifi-psk" type="password" maxlength="64" autocomplete="off">
                   <button id="wifi-psk-toggle" type="button" class="btn btn-ghost btn-sm">Show</button>
                 </div>
+                <p class="field-hint">Leave blank for an open network. Re-entering an existing saved SSID updates its password.</p>
               </div>
               <div class="field">
                 <label for="wifi-country" class="field-label">Country Code (2-letter ISO)</label>
-                <input id="wifi-country" type="text" maxlength="2" placeholder="US" required>
+                <div class="input-with-btn">
+                  <input id="wifi-country" type="text" maxlength="2" placeholder="US" required>
+                  <button id="wifi-country-save-btn" type="button" class="btn btn-secondary btn-sm hidden">Save Country</button>
+                </div>
               </div>
               <p id="wifi-error" class="field-error hidden" role="alert"></p>
               <button id="wifi-save-btn" type="submit" class="btn btn-primary">Save &amp; Connect</button>

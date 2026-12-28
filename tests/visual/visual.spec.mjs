@@ -319,11 +319,48 @@ test("mobile (375x812): upload, rejections, duplicate, lightbox delete, settings
     await expect(page.locator("#cfg-night-brightness")).toHaveValue("20");
     await expect(page.locator("#cfg-timezone")).toHaveValue("America/New_York");
 
-    // System tab: verify status list renders.
+    // System tab: verify status list and multi-network Wi-Fi add/reorder/persistence.
     await page.locator('.tab[data-tab="system"]').click();
     await expect(page.locator("#tab-system")).toBeVisible();
     await expect(page.locator("#st-photos")).toHaveText("1");
     await expect(page.locator("#st-hostname")).not.toHaveText("-");
+
+    await expect(page.locator("#wifi-section")).toBeVisible();
+    await page.locator("#wifi-ssid").fill("HomeWiFi");
+    await page.locator("#wifi-psk").fill("homepassword");
+    await page.locator("#wifi-country").fill("US");
+    await page.locator("#wifi-save-btn").click();
+    await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(1);
+
+    await page.locator("#wifi-ssid").fill("ParentsWiFi");
+    await page.locator("#wifi-psk").fill("");
+    await page.locator("#wifi-save-btn").click();
+    await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(2);
+
+    // Promote ParentsWiFi above HomeWiFi and verify persistence across reload.
+    await page
+      .locator('#wifi-saved-list .wifi-saved-item[data-ssid="ParentsWiFi"] .wifi-move-up')
+      .click();
+    await expect
+      .poll(async () =>
+        page
+          .locator("#wifi-saved-list .wifi-saved-item")
+          .evaluateAll((els) => els.map((el) => el.dataset.ssid))
+      )
+      .toEqual(["ParentsWiFi", "HomeWiFi"]);
+
+    await page.reload();
+    await page.locator('.tab[data-tab="system"]').click();
+    await expect
+      .poll(async () =>
+        page
+          .locator("#wifi-saved-list .wifi-saved-item")
+          .evaluateAll((els) => els.map((el) => el.dataset.ssid))
+      )
+      .toEqual(["ParentsWiFi", "HomeWiFi"]);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
     await page.screenshot({
       path: path.join(WEB_SHOTS_DIR, "mobile-05-system.png"),
       fullPage: true,
@@ -382,8 +419,9 @@ test("desktop (1280x800): gallery, malformed HH:MM validation, and export.zip", 
     await page.locator("#cfg-night-start").dispatchEvent("change");
     expect((await fixPromise).status()).toBe(200);
 
-    // System tab + export.zip check.
+    // System tab + multi-Wi-Fi display & removal + export.zip check.
     await page.locator('.tab[data-tab="system"]').click();
+    await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(2);
     await expect(page.locator("#export-section")).toBeVisible();
     const exportRes = await page.request.get("/api/export.zip");
     expect(exportRes.status()).toBe(200);
@@ -395,6 +433,11 @@ test("desktop (1280x800): gallery, malformed HH:MM validation, and export.zip", 
       path: path.join(WEB_SHOTS_DIR, "desktop-03-system.png"),
       fullPage: true,
     });
+
+    await page
+      .locator('#wifi-saved-list .wifi-saved-item[data-ssid="ParentsWiFi"] .wifi-remove-btn')
+      .click();
+    await expect(page.locator("#wifi-saved-list .wifi-saved-item")).toHaveCount(1);
     await assertNoErrors();
   } finally {
     await saveNamedVideo(page, context, "web-desktop.webm");

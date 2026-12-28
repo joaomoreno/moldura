@@ -9,7 +9,7 @@ import {
 } from "../../../web/settings.js";
 import { getUpdateUiState } from "../../../web/update.js";
 import { formatUploadSummary, isStorageFullReason } from "../../../web/upload.js";
-import { validateWifiInput } from "../../../web/wifi.js";
+import { normalizeWifiNetworks, reorderSsids, validateWifiInput } from "../../../web/wifi.js";
 
 describe("upload helpers", () => {
   it("detects storage full errors case-insensitively", () => {
@@ -76,10 +76,15 @@ describe("settings helpers", () => {
 });
 
 describe("wifi helpers", () => {
-  it("validates SSID and 2-letter country code", () => {
-    assert.deepEqual(validateWifiInput({ ssid: "   ", psk: "secret", country: "us" }), {
+  it("validates SSID, PSK, and 2-letter country code", () => {
+    assert.deepEqual(validateWifiInput({ ssid: "   ", psk: "secret123", country: "us" }), {
       ok: false,
       error: "Please enter a network name (SSID).",
+    });
+
+    assert.deepEqual(validateWifiInput({ ssid: "HomeNet", psk: "short", country: "US" }), {
+      ok: false,
+      error: "Password must be empty, 8–63 characters, or 64 hex digits.",
     });
 
     for (const badCountry of ["", "U", "USA", "1A", "U$"]) {
@@ -94,11 +99,49 @@ describe("wifi helpers", () => {
       value: { ssid: "HomeNet", psk: "pass1234", country: "PT" },
     });
 
+    // 64-hex PSK is valid.
+    const hex64 = "a".repeat(64);
+    assert.deepEqual(validateWifiInput({ ssid: "HexNet", psk: hex64, country: "US" }), {
+      ok: true,
+      value: { ssid: "HexNet", psk: hex64, country: "US" },
+    });
+
     // Open network (empty PSK) is valid.
     assert.deepEqual(validateWifiInput({ ssid: "Guest", psk: "", country: "US" }), {
       ok: true,
       value: { ssid: "Guest", psk: "", country: "US" },
     });
+  });
+
+  it("normalizes multi-network and legacy wifi payloads", () => {
+    assert.deepEqual(normalizeWifiNetworks(null), []);
+    assert.deepEqual(
+      normalizeWifiNetworks({
+        state: "connected",
+        source: "data",
+        ssid: "LegacyNet",
+      }),
+      [{ ssid: "LegacyNet", source: "data", has_psk: true, connected: true }]
+    );
+    assert.deepEqual(
+      normalizeWifiNetworks({
+        networks: [
+          { ssid: "BootNet", source: "boot", has_psk: true, connected: false },
+          { ssid: "HomeNet", source: "data", has_psk: false, connected: true },
+        ],
+      }),
+      [
+        { ssid: "BootNet", source: "boot", has_psk: true, connected: false },
+        { ssid: "HomeNet", source: "data", has_psk: false, connected: true },
+      ]
+    );
+  });
+
+  it("reorders SSIDs cleanly and guards out-of-bounds moves", () => {
+    assert.equal(reorderSsids(["A", "B", "C"], 0, -1), null);
+    assert.equal(reorderSsids(["A", "B", "C"], 2, 1), null);
+    assert.deepEqual(reorderSsids(["A", "B", "C"], 1, -1), ["B", "A", "C"]);
+    assert.deepEqual(reorderSsids(["A", "B", "C"], 0, 1), ["B", "A", "C"]);
   });
 });
 
