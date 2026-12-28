@@ -147,7 +147,9 @@ start() {
 
 	MOLDURA_DATA_DIR="$DATA_DIR"
 	MOLDURA_RUN_DIR="$RUN_DIR"
-	export MOLDURA_DATA_DIR MOLDURA_RUN_DIR
+	# Rootfs is read-only SquashFS; skip Mesa shader-cache probing at startup.
+	MESA_SHADER_CACHE_DISABLE=true
+	export MOLDURA_DATA_DIR MOLDURA_RUN_DIR MESA_SHADER_CACHE_DISABLE
 
 	setup_backlight_perms
 	setup_device_perms

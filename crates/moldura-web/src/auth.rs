@@ -67,7 +67,11 @@ impl AuthState {
             .filter(|p| !p.is_empty())
             .map(|p| Sha256::digest(p.as_bytes()).into());
 
-        let session_key = Arc::new(load_or_create_session_key(paths));
+        let session_key = Arc::new(if pin_sha256.is_some() {
+            load_or_create_session_key(paths)
+        } else {
+            [0u8; 32]
+        });
         let clean_hostname = hostname
             .trim()
             .trim_end_matches('.')
@@ -641,6 +645,17 @@ mod tests {
             let auth = AuthState::new(&self.paths, "moldura-test", pin);
             crate::server::build_router_with_auth(self.web_state.clone(), auth)
         }
+    }
+
+    #[test]
+    fn session_key_is_not_created_when_pin_disabled() {
+        let env = AuthTestEnv::new();
+        let auth = AuthState::new(&env.paths, "moldura-test", None);
+        assert!(!auth.pin_required());
+        assert!(
+            !env.paths.session_key_file().exists(),
+            ".session-key must not be written to /data when ADMIN_PIN is unset"
+        );
     }
 
     #[test]
