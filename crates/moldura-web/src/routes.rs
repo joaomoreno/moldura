@@ -8,7 +8,8 @@ use axum::routing::{delete, get};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use moldura_core::{
-    AppConfig, DataStatus, DisplayInfo, NetworkStatus, PhotoId, PhotoMeta, SortOrder,
+    format_photo_filename, AppConfig, DataStatus, DisplayInfo, NetworkStatus, PhotoId, PhotoMeta,
+    SortOrder,
 };
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
@@ -17,10 +18,12 @@ use tokio::io::AsyncWriteExt;
 use tracing::{error, warn};
 use uuid::Uuid;
 
-use crate::processor::{process_upload, TimeHints};
+use crate::processor::{process_upload, validate_preprocessed_jpeg, TimeHints, THUMB_SIZE};
 use crate::server::WebState;
 
 pub const PER_FILE_LIMIT_BYTES: u64 = 50 * 1024 * 1024;
+const PREPROCESSED_PHOTO_MAX_BYTES: usize = 10 * 1024 * 1024;
+const PREPROCESSED_THUMB_MAX_BYTES: usize = 512 * 1024;
 const IMMUTABLE_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
 
 #[derive(RustEmbed)]
@@ -173,11 +176,48 @@ struct StagedUpload {
     id: PhotoId,
 }
 
+struct PreprocessedUpload {
+    filename: String,
+    source_id: Option<String>,
+    taken_at: Option<DateTime<Utc>>,
+    photo_jpeg: Option<Vec<u8>>,
+    thumb_jpeg: Option<Vec<u8>>,
+    error: Option<String>,
+}
+
+async fn read_bounded_field(
+    mut field: axum::extract::multipart::Field<'_>,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|err| format!("upload stream interrupted: {err}"))?
+    {
+        if out.len().saturating_add(chunk.len()) > max_bytes {
+            while let Ok(Some(_)) = field.chunk().await {}
+            return Err(format!("payload too large (max {max_bytes} bytes)"));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 async fn upload_photos(State(state): State<WebState>, mut multipart: Multipart) -> Response {
     let mut staged_uploads: Vec<StagedUpload> = Vec::new();
     let mut last_modifieds: Vec<Option<DateTime<Utc>>> = Vec::new();
     let mut client_now: Option<DateTime<Utc>> = None;
     let mut errors: Vec<UploadErrorEntry> = Vec::new();
+    let mut is_preprocessed = false;
+    let mut pre = PreprocessedUpload {
+        filename: "upload.jpg".to_owned(),
+        source_id: None,
+        taken_at: None,
+        photo_jpeg: None,
+        thumb_jpeg: None,
+        error: None,
+    };
 
     if let Err(err) = tokio::fs::create_dir_all(state.paths.upload_staging_dir()).await {
         error!(error = %err, "failed to create upload staging dir");
@@ -201,6 +241,47 @@ async fn upload_photos(State(state): State<WebState>, mut multipart: Multipart) 
 
         let name = field.name().unwrap_or_default().to_owned();
         match name.as_str() {
+            "preprocessed" => {
+                if let Ok(text) = field.text().await {
+                    is_preprocessed = matches!(text.trim(), "1" | "true");
+                }
+            }
+            "source_id" => {
+                if let Ok(text) = field.text().await {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        pre.source_id = Some(trimmed.to_owned());
+                    }
+                }
+            }
+            "taken_at" => {
+                if let Ok(text) = field.text().await {
+                    pre.taken_at = parse_timestamp(&text);
+                }
+            }
+            "filename" => {
+                if let Ok(text) = field.text().await {
+                    let trimmed = text.trim();
+                    if !trimmed.is_empty() {
+                        pre.filename = trimmed.to_owned();
+                    }
+                }
+            }
+            "photo" => {
+                if let Some(fname) = field.file_name().filter(|s| !s.is_empty()) {
+                    if pre.filename == "upload.jpg" {
+                        pre.filename = fname.to_owned();
+                    }
+                }
+                match read_bounded_field(field, PREPROCESSED_PHOTO_MAX_BYTES).await {
+                    Ok(bytes) => pre.photo_jpeg = Some(bytes),
+                    Err(reason) => pre.error = Some(reason),
+                }
+            }
+            "thumb" => match read_bounded_field(field, PREPROCESSED_THUMB_MAX_BYTES).await {
+                Ok(bytes) => pre.thumb_jpeg = Some(bytes),
+                Err(reason) => pre.error = Some(reason),
+            },
             "client_now" => {
                 if let Ok(text) = field.text().await {
                     client_now = parse_timestamp(&text);
@@ -237,6 +318,17 @@ async fn upload_photos(State(state): State<WebState>, mut multipart: Multipart) 
     let server_time_synced = state.paths.time_synced_marker().exists();
 
     let mut uploaded: Vec<UploadedPhotoEntry> = Vec::new();
+
+    if is_preprocessed {
+        handle_preprocessed_upload(
+            &state,
+            pre,
+            target_display,
+            client_now,
+            &mut uploaded,
+            &mut errors,
+        );
+    }
 
     for (idx, staged) in staged_uploads.into_iter().enumerate() {
         if let Some(existing) = state.storage.find_by_id(&staged.id) {
@@ -374,6 +466,110 @@ async fn stage_upload_field(
         guard,
         id,
     })
+}
+
+fn handle_preprocessed_upload(
+    state: &WebState,
+    pre: PreprocessedUpload,
+    target_display: DisplayInfo,
+    client_now: Option<DateTime<Utc>>,
+    uploaded: &mut Vec<UploadedPhotoEntry>,
+    errors: &mut Vec<UploadErrorEntry>,
+) {
+    let filename = pre.filename;
+    if let Some(reason) = pre.error {
+        errors.push(UploadErrorEntry { filename, reason });
+        return;
+    }
+
+    let Some(raw_id) = pre.source_id else {
+        errors.push(UploadErrorEntry {
+            filename,
+            reason: "missing source_id for pre-processed upload".to_owned(),
+        });
+        return;
+    };
+    let id = match PhotoId::parse(&raw_id) {
+        Ok(id) => id,
+        Err(err) => {
+            errors.push(UploadErrorEntry {
+                filename,
+                reason: format!("invalid source_id: {err}"),
+            });
+            return;
+        }
+    };
+
+    if let Some(existing) = state.storage.find_by_id(&id) {
+        uploaded.push(UploadedPhotoEntry::from_meta(existing, true));
+        return;
+    }
+
+    let (Some(photo_jpeg), Some(thumb_jpeg)) = (pre.photo_jpeg, pre.thumb_jpeg) else {
+        errors.push(UploadErrorEntry {
+            filename,
+            reason: "missing photo or thumb payload".to_owned(),
+        });
+        return;
+    };
+
+    let needed = (photo_jpeg.len() + thumb_jpeg.len()) as u64;
+    match state.storage.has_space_for(needed) {
+        Ok(true) => {}
+        Ok(false) => {
+            errors.push(UploadErrorEntry {
+                filename,
+                reason: "storage full".to_owned(),
+            });
+            return;
+        }
+        Err(err) => {
+            warn!(error = %err, "failed to check storage headroom");
+        }
+    }
+
+    let max_w = target_display.width.max(1920);
+    let max_h = target_display.height.max(1920);
+    if let Err(err) =
+        validate_preprocessed_jpeg(&photo_jpeg, PREPROCESSED_PHOTO_MAX_BYTES, max_w, max_h)
+    {
+        errors.push(UploadErrorEntry {
+            filename,
+            reason: format!("invalid pre-processed photo: {err}"),
+        });
+        return;
+    }
+    if let Err(err) = validate_preprocessed_jpeg(
+        &thumb_jpeg,
+        PREPROCESSED_THUMB_MAX_BYTES,
+        THUMB_SIZE,
+        THUMB_SIZE,
+    ) {
+        errors.push(UploadErrorEntry {
+            filename,
+            reason: format!("invalid pre-processed thumbnail: {err}"),
+        });
+        return;
+    }
+
+    let taken_at = pre.taken_at.or(client_now).unwrap_or_else(Utc::now);
+    let canonical_filename = format_photo_filename(taken_at, &id);
+
+    match state.storage.commit_photo(
+        &state.writer_lock,
+        &canonical_filename,
+        &photo_jpeg,
+        &thumb_jpeg,
+    ) {
+        Ok(meta) => uploaded.push(UploadedPhotoEntry::from_meta(meta, false)),
+        Err(err) => {
+            error!(filename = %filename, error = %err, "failed to commit pre-processed photo");
+            errors.push(UploadErrorEntry {
+                filename,
+                reason: format!("failed to store photo: {err}"),
+            });
+        }
+    }
 }
 
 async fn delete_photo(
@@ -556,9 +752,15 @@ pub async fn static_handler(uri: Uri) -> Response {
 }
 
 fn asset_response(path: &str, data: Vec<u8>) -> Response {
-    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    let content_type = if path.ends_with(".wasm") {
+        "application/wasm".to_owned()
+    } else {
+        mime_guess::from_path(path)
+            .first_or_octet_stream()
+            .to_string()
+    };
     let mut headers = HeaderMap::new();
-    if let Ok(val) = HeaderValue::from_str(mime.as_ref()) {
+    if let Ok(val) = HeaderValue::from_str(&content_type) {
         headers.insert(header::CONTENT_TYPE, val);
     }
     (StatusCode::OK, headers, data).into_response()
@@ -1195,5 +1397,133 @@ mod tests {
         assert_eq!(st2["display"]["rotation_deg"], 90);
         assert_eq!(st2["time_synced"], true);
         assert_eq!(st2["undervoltage_detected"], true);
+    }
+
+    #[tokio::test]
+    async fn preprocessed_upload_commits_dedups_and_validates() {
+        let app = TestApp::new();
+        let make_sized_jpeg = |w: u32, h: u32, rgb: [u8; 3]| -> Vec<u8> {
+            let img = RgbImage::from_pixel(w, h, Rgb(rgb));
+            let mut out = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut out), ImageFormat::Jpeg)
+                .unwrap();
+            out
+        };
+        let photo_jpeg = make_sized_jpeg(640, 480, [40, 140, 220]);
+        let thumb_jpeg = make_sized_jpeg(320, 320, [40, 140, 220]);
+        let boundary = "----MolduraPreprocessedTest";
+
+        let build_body = |source_id: &str, photo: &[u8], thumb: &[u8]| -> Vec<u8> {
+            let mut body = Vec::new();
+            for (name, val) in [
+                ("preprocessed", "1"),
+                ("source_id", source_id),
+                ("taken_at", "2025-03-10T14:20:30Z"),
+                ("filename", "vacation.heic"),
+            ] {
+                body.extend_from_slice(
+                    format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{val}\r\n"
+                    )
+                    .as_bytes(),
+                );
+            }
+            for (name, fname, data) in
+                [("photo", "photo.jpg", photo), ("thumb", "thumb.jpg", thumb)]
+            {
+                body.extend_from_slice(
+                    format!(
+                        "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{fname}\"\r\nContent-Type: image/jpeg\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+                body.extend_from_slice(data);
+                body.extend_from_slice(b"\r\n");
+            }
+            body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+            body
+        };
+
+        // 1. Valid pre-processed upload commits without re-decoding.
+        let res = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .header("host", "localhost")
+                    .method(Method::POST)
+                    .uri("/api/photos")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(build_body(
+                        "a1b2c3d4e5f6",
+                        &photo_jpeg,
+                        &thumb_jpeg,
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let json = read_json(res).await;
+        assert_eq!(json["errors"].as_array().unwrap().len(), 0);
+        let entry = &json["uploaded"][0];
+        assert_eq!(entry["id"], "a1b2c3d4e5f6");
+        assert_eq!(entry["duplicate"], false);
+        assert_eq!(entry["width"], 640);
+        assert_eq!(entry["height"], 480);
+        assert_eq!(entry["taken_at"], "2025-03-10T14:20:30Z");
+
+        // 2. Duplicate source_id returns duplicate: true.
+        let dup_res = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .header("host", "localhost")
+                    .method(Method::POST)
+                    .uri("/api/photos")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(build_body(
+                        "a1b2c3d4e5f6",
+                        &photo_jpeg,
+                        &thumb_jpeg,
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup_res.status(), StatusCode::OK);
+        let dup_json = read_json(dup_res).await;
+        assert_eq!(dup_json["uploaded"][0]["duplicate"], true);
+
+        // 3. Invalid non-JPEG payload is rejected cleanly.
+        let bad_res = app
+            .router()
+            .oneshot(
+                Request::builder()
+                    .header("host", "localhost")
+                    .method(Method::POST)
+                    .uri("/api/photos")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={boundary}"),
+                    )
+                    .body(Body::from(build_body(
+                        "112233445566",
+                        b"not a jpeg",
+                        &thumb_jpeg,
+                    )))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bad_res.status(), StatusCode::OK);
+        let bad_json = read_json(bad_res).await;
+        assert_eq!(bad_json["uploaded"].as_array().unwrap().len(), 0);
+        assert_eq!(bad_json["errors"].as_array().unwrap().len(), 1);
     }
 }

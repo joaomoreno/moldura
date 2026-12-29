@@ -28,8 +28,7 @@ const BASE_BACKOFF_SECS: u64 = 15;
 const MAX_BACKOFF_SECS: u64 = 15 * 60;
 const MAX_THROTTLE_ENTRIES: usize = 4096;
 
-const CSP_HEADER_VALUE: &str =
-    "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'";
+const CSP_HEADER_VALUE: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'";
 const NOSNIFF_HEADER_VALUE: &str = "nosniff";
 const REFERRER_POLICY_VALUE: &str = "no-referrer";
 

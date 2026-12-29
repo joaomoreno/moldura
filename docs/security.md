@@ -70,7 +70,7 @@ Even when no `ADMIN_PIN` is configured, `auth::layer` enforces:
 2. **CSRF Protection (`Origin` / `Referer` check → `403`):**
    For state-changing methods (`POST`, `PUT`, `DELETE`, `PATCH`), if an `Origin` header (or `Referer` header when `Origin` is absent) is present and its host does not match the request `Host`, the server returns `403 Forbidden`. This blocks cross-site multipart form uploads and API mutations from malicious websites.
 3. **Security Headers on Every Response:**
-   - `Content-Security-Policy: default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'`
+   - `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'`
    - `X-Content-Type-Options: nosniff`
    - `Referrer-Policy: no-referrer`
 
