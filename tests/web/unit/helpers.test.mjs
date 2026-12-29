@@ -10,6 +10,7 @@ import {
 import { getUpdateUiState } from "../../../web/update.js";
 import {
   computeOverallPercent,
+  defaultWorkerConcurrency,
   formatUploadSummary,
   isStorageFullReason,
 } from "../../../web/upload.js";
@@ -36,6 +37,22 @@ describe("upload helpers", () => {
     assert.equal(computeOverallPercent(25, 100, 0), 25);
     assert.equal(computeOverallPercent(99, 100, 50), 100);
     assert.equal(computeOverallPercent(100, 100, 100), 100);
+  });
+
+  it("bounds worker concurrency for desktop and mobile devices", () => {
+    assert.equal(
+      defaultWorkerConcurrency({ userAgent: "Mozilla/5.0 (Macintosh)", hardwareConcurrency: 12 }),
+      4
+    );
+    assert.equal(
+      defaultWorkerConcurrency({ userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)", hardwareConcurrency: 6 }),
+      2
+    );
+    assert.equal(
+      defaultWorkerConcurrency({ userAgent: "Mozilla/5.0 (Linux; Android 14)", hardwareConcurrency: 8 }),
+      2
+    );
+    assert.equal(defaultWorkerConcurrency({ userAgent: "", hardwareConcurrency: 1 }), 1);
   });
 });
 

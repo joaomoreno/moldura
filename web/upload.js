@@ -1,8 +1,17 @@
 import { triggerUnauthorized } from "./api.js";
 
 const MAX_VISIBLE_ERRORS = 50;
+const RECYCLE_WORKER_ABOVE_BYTES = 12 * 1024 * 1024;
 
-export function initUpload({ onUploadComplete, showToast }) {
+export function defaultWorkerConcurrency(nav = typeof navigator !== "undefined" ? navigator : null) {
+  const ua = (nav && nav.userAgent) || "";
+  const isMobile = /Android|iPhone|iPad|iPod/i.test(ua);
+  const cores = (nav && Number.isFinite(nav.hardwareConcurrency) && nav.hardwareConcurrency) || 2;
+  const maxWorkers = isMobile ? 2 : 4;
+  return Math.max(1, Math.min(cores, maxWorkers));
+}
+
+export function initUpload({ getDisplaySize, getTimezone, onUploadComplete, showToast }) {
   const dropZone = document.getElementById("drop-zone");
   const fileInput = document.getElementById("file-input");
   const panelEl = document.getElementById("upload-panel");
@@ -25,6 +34,120 @@ export function initUpload({ onUploadComplete, showToast }) {
   let visibleErrorRows = 0;
   let hiddenErrorCount = 0;
   let overflowRowEl = null;
+  let wasmAvailable = typeof Worker !== "undefined" && typeof WebAssembly !== "undefined";
+  let nextJobId = 1;
+
+  // Active in-flight progress map: jobKey -> { name, pct }
+  const activeJobs = new Map();
+  // Idle WASM workers ready for reuse across a batch
+  const idleWorkers = [];
+  const allWorkers = new Set();
+
+  function terminateAllWorkers() {
+    for (const w of allWorkers) {
+      try {
+        w.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    allWorkers.clear();
+    idleWorkers.length = 0;
+  }
+
+  function acquireWorker() {
+    if (idleWorkers.length > 0) {
+      return idleWorkers.pop();
+    }
+    const w = new Worker("./upload-worker.js", { type: "module" });
+    allWorkers.add(w);
+    return w;
+  }
+
+  function releaseWorker(worker, recycle) {
+    if (!allWorkers.has(worker)) return;
+    if (recycle || !wasmAvailable) {
+      allWorkers.delete(worker);
+      try {
+        worker.terminate();
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    idleWorkers.push(worker);
+  }
+
+  function processFileInWasm(file, targetWidth, targetHeight, timezone) {
+    return new Promise((resolve, reject) => {
+      let worker;
+      try {
+        worker = acquireWorker();
+      } catch (err) {
+        wasmAvailable = false;
+        reject({ fatalWasm: true, message: err && err.message ? err.message : String(err) });
+        return;
+      }
+
+      const jobId = nextJobId++;
+      const recycleAfter = file.size > RECYCLE_WORKER_ABOVE_BYTES;
+
+      const cleanup = () => {
+        worker.removeEventListener("message", onMessage);
+        worker.removeEventListener("error", onError);
+      };
+
+      const onMessage = (event) => {
+        const msg = event.data;
+        if (!msg || msg.jobId !== jobId) return;
+        cleanup();
+        if (msg.ok) {
+          releaseWorker(worker, recycleAfter);
+          resolve(msg);
+        } else {
+          if (msg.fatalWasm) {
+            wasmAvailable = false;
+            terminateAllWorkers();
+          } else {
+            releaseWorker(worker, recycleAfter);
+          }
+          reject({ fatalWasm: Boolean(msg.fatalWasm), message: msg.error || "Failed to process image" });
+        }
+      };
+
+      const onError = (err) => {
+        cleanup();
+        wasmAvailable = false;
+        terminateAllWorkers();
+        reject({ fatalWasm: true, message: (err && err.message) || "Worker error" });
+      };
+
+      worker.addEventListener("message", onMessage);
+      worker.addEventListener("error", onError);
+
+      file
+        .arrayBuffer()
+        .then((buffer) => {
+          worker.postMessage(
+            {
+              jobId,
+              buffer,
+              targetWidth,
+              targetHeight,
+              lastModifiedMs: file.lastModified || 0,
+              clientNowMs: Date.now(),
+              timezone,
+            },
+            [buffer]
+          );
+        })
+        .catch((err) => {
+          cleanup();
+          releaseWorker(worker, true);
+          reject({ fatalWasm: false, message: (err && err.message) || "Failed to read file" });
+        });
+    });
+  }
 
   function setPanelVisible(visible) {
     panelEl.classList.toggle("hidden", !visible);
@@ -40,6 +163,7 @@ export function initUpload({ onUploadComplete, showToast }) {
     visibleErrorRows = 0;
     hiddenErrorCount = 0;
     overflowRowEl = null;
+    activeJobs.clear();
     queueEl.replaceChildren();
     queueEl.classList.add("hidden");
     progressFillEl.style.width = "0%";
@@ -127,15 +251,25 @@ export function initUpload({ onUploadComplete, showToast }) {
     visibleErrorRows += 1;
   }
 
-  function renderProgress(currentFileName, currentFilePct) {
-    const pct = computeOverallPercent(completedCount, totalCount, currentFilePct);
+  function renderProgress() {
+    let activeFraction = 0;
+    let firstActive = null;
+    for (const info of activeJobs.values()) {
+      activeFraction += Math.max(0, Math.min(100, info.pct)) / 100;
+      if (!firstActive) firstActive = info;
+    }
+
+    const pct = totalCount > 0
+      ? Math.max(0, Math.min(100, Math.round(((completedCount + activeFraction) / totalCount) * 100)))
+      : 0;
     progressFillEl.style.width = `${pct}%`;
 
     if (isUploading) {
       const activeIndex = Math.min(completedCount + 1, totalCount);
       progressTitleEl.textContent = `Uploading ${activeIndex} of ${totalCount} (${pct}%)`;
-      if (currentFileName) {
-        currentFileEl.textContent = `${currentFileName} · ${currentFilePct}%`;
+      if (firstActive) {
+        const extra = activeJobs.size > 1 ? ` (+${activeJobs.size - 1} in parallel)` : "";
+        currentFileEl.textContent = `${firstActive.name} · ${firstActive.pct}%${extra}`;
         currentFileEl.classList.remove("hidden");
       } else {
         currentFileEl.classList.add("hidden");
@@ -158,7 +292,7 @@ export function initUpload({ onUploadComplete, showToast }) {
     setPanelVisible(true);
     totalCount += files.length;
     pendingFiles.push(...files);
-    renderProgress(null, 0);
+    renderProgress();
     if (!isUploading) {
       processQueue();
     }
@@ -169,74 +303,148 @@ export function initUpload({ onUploadComplete, showToast }) {
     clearBtn.disabled = true;
 
     let stoppedForStorage = false;
+    let unauthorized = false;
 
-    while (pendingFiles.length > 0) {
-      const file = pendingFiles.shift();
+    const concurrency = wasmAvailable ? defaultWorkerConcurrency() : 1;
 
-      if (stoppedForStorage) {
-        const remaining = 1 + pendingFiles.length;
-        pendingFiles = [];
-        errCount += remaining;
-        completedCount += remaining;
-        const label =
-          remaining === 1 ? file.name : `${remaining} remaining files`;
-        appendErrorRow(label, "Skipped (storage full)");
-        renderProgress(null, 0);
-        break;
-      }
-
-      renderProgress(file.name, 0);
-
-      try {
-        const result = await uploadSingleFile(file, (pct) => {
-          renderProgress(file.name, pct);
-        });
-
-        if (result.uploaded && result.uploaded.length > 0) {
-          const entry = result.uploaded[0];
-          if (entry.duplicate) {
-            dupCount += 1;
-          } else {
-            uploadedCount += 1;
+    const runSlot = async () => {
+      while (pendingFiles.length > 0 && !unauthorized) {
+        if (stoppedForStorage) {
+          const remaining = pendingFiles.length;
+          const first = pendingFiles[0];
+          pendingFiles = [];
+          if (remaining > 0) {
+            errCount += remaining;
+            completedCount += remaining;
+            const label = remaining === 1 ? first.name : `${remaining} remaining files`;
+            appendErrorRow(label, "Skipped (storage full)");
+            renderProgress();
           }
-        } else if (result.errors && result.errors.length > 0) {
-          const reason = result.errors[0].reason || "Rejected";
+          break;
+        }
+
+        const file = pendingFiles.shift();
+        if (!file) break;
+
+        const jobKey = nextJobId++;
+        activeJobs.set(jobKey, { name: file.name, pct: 0 });
+        renderProgress();
+
+        const updatePct = (pct) => {
+          const entry = activeJobs.get(jobKey);
+          if (entry) {
+            entry.pct = pct;
+            renderProgress();
+          }
+        };
+
+        try {
+          let result;
+          if (wasmAvailable) {
+            const disp =
+              typeof getDisplaySize === "function"
+                ? getDisplaySize()
+                : { width: 1920, height: 1080 };
+            const tz = typeof getTimezone === "function" ? getTimezone() : "UTC";
+
+            let processed = null;
+            let fallbackToRaw = false;
+
+            try {
+              processed = await processFileInWasm(
+                file,
+                disp.width || 1920,
+                disp.height || 1080,
+                tz || "UTC"
+              );
+              updatePct(50);
+            } catch (wasmErr) {
+              if (wasmErr && wasmErr.fatalWasm) {
+                fallbackToRaw = true;
+              } else {
+                errCount += 1;
+                appendErrorRow(file.name, (wasmErr && wasmErr.message) || "Rejected");
+                activeJobs.delete(jobKey);
+                completedCount += 1;
+                renderProgress();
+                continue;
+              }
+            }
+
+            if (fallbackToRaw) {
+              result = await uploadRawFile(file, updatePct);
+            } else {
+              result = await uploadPreprocessedPhoto(file.name, processed, (uploadPct) => {
+                updatePct(50 + Math.round(uploadPct / 2));
+              });
+            }
+          } else {
+            result = await uploadRawFile(file, updatePct);
+          }
+
+          if (result.uploaded && result.uploaded.length > 0) {
+            const entry = result.uploaded[0];
+            if (entry.duplicate) {
+              dupCount += 1;
+            } else {
+              uploadedCount += 1;
+            }
+          } else if (result.errors && result.errors.length > 0) {
+            const reason = result.errors[0].reason || "Rejected";
+            errCount += 1;
+            appendErrorRow(file.name, reason);
+
+            if (isStorageFullReason(reason)) {
+              stoppedForStorage = true;
+              storageBanner.classList.remove("hidden");
+            }
+          } else {
+            errCount += 1;
+            appendErrorRow(file.name, "Rejected");
+          }
+        } catch (err) {
+          if (err && err.status === 401) {
+            unauthorized = true;
+            pendingFiles = [];
+            activeJobs.delete(jobKey);
+            break;
+          }
+          const reason = (err && err.message) || "Upload failed";
           errCount += 1;
           appendErrorRow(file.name, reason);
 
-          if (isStorageFullReason(reason)) {
+          if (err && (err.status === 507 || isStorageFullReason(reason))) {
             stoppedForStorage = true;
             storageBanner.classList.remove("hidden");
           }
-        } else {
-          errCount += 1;
-          appendErrorRow(file.name, "Rejected");
         }
-      } catch (err) {
-        if (err && err.status === 401) {
-          pendingFiles = [];
-          isUploading = false;
-          clearBtn.disabled = false;
-          triggerUnauthorized();
-          return;
-        }
-        const reason = (err && err.message) || "Upload failed";
-        errCount += 1;
-        appendErrorRow(file.name, reason);
 
-        if (err && (err.status === 507 || isStorageFullReason(reason))) {
-          stoppedForStorage = true;
-          storageBanner.classList.remove("hidden");
-        }
+        activeJobs.delete(jobKey);
+        completedCount += 1;
+        renderProgress();
       }
+    };
 
-      completedCount += 1;
-      renderProgress(null, 0);
+    const workers = [];
+    const slotCount = Math.max(1, Math.min(concurrency, pendingFiles.length || 1));
+    for (let i = 0; i < slotCount; i += 1) {
+      workers.push(runSlot());
+    }
+    await Promise.all(workers);
+
+    // Release WASM workers once the batch finishes so browser memory returns to the OS.
+    terminateAllWorkers();
+
+    if (unauthorized) {
+      isUploading = false;
+      clearBtn.disabled = false;
+      triggerUnauthorized();
+      return;
     }
 
     isUploading = false;
     clearBtn.disabled = false;
-    renderProgress(null, 100);
+    renderProgress();
 
     if (uploadedCount > 0 && typeof onUploadComplete === "function") {
       await onUploadComplete();
@@ -250,6 +458,7 @@ export function initUpload({ onUploadComplete, showToast }) {
     reset: () => {
       pendingFiles = [];
       isUploading = false;
+      terminateAllWorkers();
       clearQueue();
     },
   };
@@ -274,7 +483,7 @@ export function isStorageFullReason(reason) {
   return typeof reason === "string" && reason.toLowerCase().includes("storage full");
 }
 
-function uploadSingleFile(file, onProgress) {
+function sendMultipart(form, onProgress) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/photos");
@@ -317,11 +526,34 @@ function uploadSingleFile(file, onProgress) {
       reject({ status: 0, message: "Upload cancelled" });
     });
 
-    const form = new FormData();
-    form.append("files[]", file, file.name);
-    form.append("last_modified[]", String(file.lastModified || 0));
-    form.append("client_now", new Date().toISOString());
-
     xhr.send(form);
   });
+}
+
+function uploadPreprocessedPhoto(filename, processed, onProgress) {
+  const form = new FormData();
+  form.append("preprocessed", "1");
+  form.append("source_id", processed.id);
+  form.append("taken_at", processed.takenAt);
+  form.append("filename", filename);
+  form.append("client_now", new Date().toISOString());
+  form.append(
+    "photo",
+    new Blob([processed.photoBuffer], { type: "image/jpeg" }),
+    `${processed.id}.jpg`
+  );
+  form.append(
+    "thumb",
+    new Blob([processed.thumbBuffer], { type: "image/jpeg" }),
+    `${processed.id}_thumb.jpg`
+  );
+  return sendMultipart(form, onProgress);
+}
+
+function uploadRawFile(file, onProgress) {
+  const form = new FormData();
+  form.append("files[]", file, file.name);
+  form.append("last_modified[]", String(file.lastModified || 0));
+  form.append("client_now", new Date().toISOString());
+  return sendMultipart(form, onProgress);
 }

@@ -79,6 +79,8 @@ const gallery = initGallery({
 });
 
 initUpload({
+  getDisplaySize: settings.getDisplaySize,
+  getTimezone: settings.getTimezone,
   onUploadComplete: async () => {
     await Promise.allSettled([gallery.load(), settings.loadStatus()]);
   },

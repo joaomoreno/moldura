@@ -100,6 +100,7 @@ export function initSettings({ showToast, onStatusLoaded }) {
     },
   };
 
+  let currentDisplay = { width: 1920, height: 1080 };
   let saveTimer = null;
 
   function populateTimezones(selectedTz) {
@@ -294,6 +295,9 @@ export function initSettings({ showToast, onStatusLoaded }) {
     }
 
     const disp = st.display || {};
+    if (disp.width > 0 && disp.height > 0) {
+      currentDisplay = { width: disp.width, height: disp.height };
+    }
     const rot = disp.rotation_deg ? ` (${disp.rotation_deg}°)` : "";
     const knownSuffix = st.display_known === false ? " (default)" : "";
     stDisplay.textContent = disp.width && disp.height ? `${disp.width} × ${disp.height}${rot}${knownSuffix}` : "-";
@@ -334,6 +338,7 @@ export function initSettings({ showToast, onStatusLoaded }) {
     loadConfig,
     loadStatus,
     getTimezone: () => currentConfig.timezone || "UTC",
+    getDisplaySize: () => ({ ...currentDisplay }),
   };
 }
 
