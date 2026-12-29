@@ -1,0 +1,23 @@
+[package]
+name = "moldura-image"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+chrono-tz.workspace = true
+fast_image_resize.workspace = true
+heifer.workspace = true
+image.workspace = true
+jpeg-decoder = { version = "0.3", default-features = false }
+kamadak-exif.workspace = true
+moxcms.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+heifer = { version = "1.11", default-features = false, features = ["heic", "encoder"] }
+tempfile.workspace = true

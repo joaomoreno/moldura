@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/moldura-core",
+    "crates/moldura-image",
+    "crates/moldura-wasm",
     "crates/moldura-web",
     "crates/moldura-display",
     "crates/moldura-e2e",
@@ -15,6 +17,7 @@ license = "MIT"
 
 [workspace.dependencies]
 moldura-core = { path = "crates/moldura-core" }
+moldura-image = { path = "crates/moldura-image" }
 moldura-web = { path = "crates/moldura-web" }
 moldura-display = { path = "crates/moldura-display" }
 

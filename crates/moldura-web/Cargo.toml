@@ -7,23 +7,18 @@ license.workspace = true
 
 [dependencies]
 moldura-core.workspace = true
+moldura-image.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
 ed25519-dalek.workspace = true
-fast_image_resize.workspace = true
 futures-core.workspace = true
-heifer.workspace = true
 hmac.workspace = true
-image.workspace = true
-jpeg-decoder.workspace = true
 libc.workspace = true
-kamadak-exif.workspace = true
 mdns-sd.workspace = true
 mime_guess.workspace = true
-moxcms.workspace = true
 reqwest.workspace = true
 rust-embed.workspace = true
 serde.workspace = true
@@ -42,4 +37,6 @@ zip.workspace = true
 
 [dev-dependencies]
 heifer = { version = "1.11", default-features = false, features = ["heic", "encoder"] }
+image.workspace = true
+moxcms.workspace = true
 tempfile.workspace = true
