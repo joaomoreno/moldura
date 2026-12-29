@@ -528,6 +528,20 @@ impl UpdateClient {
         guard.insert(key, Arc::clone(&client));
         client
     }
+    /// Registers a custom-configured `UpdateClient` for `paths.data_dir()` in the
+    /// shared registry so `UpdateClient::for_paths` returns it.
+    pub fn register_for_paths(
+        paths: &MolduraPaths,
+        storage: Arc<PhotoStorage>,
+        config: UpdateClientConfig,
+    ) -> Arc<Self> {
+        let registry = CLIENT_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = paths.data_dir().to_path_buf();
+        let client = Arc::new(Self::with_config(paths.clone(), storage, config));
+        let mut guard = registry.lock().expect("update client registry poisoned");
+        guard.insert(key, Arc::clone(&client));
+        client
+    }
 }
 
 #[cfg(test)]
@@ -536,12 +550,7 @@ pub fn register_test_client(
     storage: Arc<PhotoStorage>,
     config: UpdateClientConfig,
 ) -> Arc<UpdateClient> {
-    let registry = CLIENT_REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = paths.data_dir().to_path_buf();
-    let client = Arc::new(UpdateClient::with_config(paths.clone(), storage, config));
-    let mut guard = registry.lock().expect("update client registry poisoned");
-    guard.insert(key, Arc::clone(&client));
-    client
+    UpdateClient::register_for_paths(paths, storage, config)
 }
 
 impl UpdateClient {
